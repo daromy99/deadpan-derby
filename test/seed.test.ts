@@ -12,17 +12,17 @@ const seed = async () => {
 
 beforeEach(async () => {
   await resetDb();
-  await env.DB.prepare("DELETE FROM topics").run();
+  await env.DB.prepare("DELETE FROM derby_topics").run();
 });
 
 describe("seed.sql", () => {
   it("loads 14 days of topics and 3-4 EN / 2 KO house entries per day", async () => {
     await seed();
-    const topics = (await env.DB.prepare("SELECT * FROM topics").all<any>()).results;
+    const topics = (await env.DB.prepare("SELECT * FROM derby_topics").all<any>()).results;
     expect(topics).toHaveLength(14);
     for (const t of topics) expect(t.en && t.ko && t.ja).toBeTruthy();
     const { results } = await env.DB
-      .prepare("SELECT contest_date d, SUM(lang='en') en, SUM(lang='ko') ko, SUM(lang='ja') ja FROM entries GROUP BY d ORDER BY d")
+      .prepare("SELECT contest_date d, SUM(lang='en') en, SUM(lang='ko') ko, SUM(lang='ja') ja FROM derby_entries GROUP BY d ORDER BY d")
       .all<any>();
     expect(results).toHaveLength(14);
     expect(results[0].d).toBe(contestDate(Date.now()));
@@ -33,9 +33,9 @@ describe("seed.sql", () => {
   });
 
   it("is idempotent, opaque and passes the same rules as real entries", async () => {
-    await env.DB.prepare("INSERT INTO settings VALUES ('launch_date', '2027-01-04')").run();
+    await env.DB.prepare("INSERT INTO derby_settings VALUES ('launch_date', '2027-01-04')").run();
     await seed();
-    const all = () => env.DB.prepare("SELECT * FROM entries ORDER BY contest_date, lang, slot").all<EntryRow>();
+    const all = () => env.DB.prepare("SELECT * FROM derby_entries ORDER BY contest_date, lang, slot").all<EntryRow>();
     const first = (await all()).results;
     await seed();
     expect((await all()).results).toEqual(first);

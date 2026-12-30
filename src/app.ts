@@ -24,9 +24,11 @@ const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
   // Entry codes travel in the query string; never leak them to other origins.
   "referrer-policy": "same-origin",
+  // static.cloudflareinsights.com is the Cloudflare Web Analytics beacon injected at the edge
+  // (same as the other /play games); challenges.cloudflare.com is Turnstile.
   "content-security-policy":
-    "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; " +
-    "img-src 'self' data: blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://challenges.cloudflare.com; " +
+    "frame-src https://challenges.cloudflare.com; img-src 'self' data: blob:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
 };
 
 const json = (data: unknown, status = 200, headers: Record<string, string> = {}) =>

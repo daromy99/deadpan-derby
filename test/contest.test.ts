@@ -28,7 +28,7 @@ describe("leagues", () => {
     const ko = (await new Client().invite("ko")).data;
     expect(ko.slot).toBe(en.slot);
     expect([en.topic, ko.topic]).toEqual(["Topic one", "주제 하나"]);
-    expect((await env.DB.prepare("SELECT COUNT(*) n FROM daily_topic").first<{ n: number }>())!.n).toBe(1);
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM derby_daily_topic").first<{ n: number }>())!.n).toBe(1);
   });
 
   it("follow ?lang, then Accept-Language, then English", async () => {
@@ -141,7 +141,7 @@ describe("entry codes", () => {
     const c = new Client();
     const a = (await c.invite()).data;
     expect((await c.invite()).data.token).toBe(a.token);
-    const rows = (await env.DB.prepare("SELECT * FROM invite_tokens").all()).results;
+    const rows = (await env.DB.prepare("SELECT * FROM derby_invite_tokens").all()).results;
     expect(rows).toHaveLength(1);
     expect(JSON.stringify(rows)).not.toContain(a.token);
     expect(JSON.stringify(rows)).not.toContain(c.ip);
@@ -151,7 +151,7 @@ describe("entry codes", () => {
     const c = new Client();
     const inv = (await c.invite()).data;
     expect((await c.submit(inv)).status).toBe(201);
-    const row = await env.DB.prepare("SELECT used_at, entry_id FROM invite_tokens").first<any>();
+    const row = await env.DB.prepare("SELECT used_at, entry_id FROM derby_invite_tokens").first<any>();
     expect(row.used_at).toBe(NOON);
     expect(row.entry_id).toMatch(/^[0-9a-f]{12}$/);
     for (const who of [c, new Client()]) {
@@ -166,7 +166,7 @@ describe("entry codes", () => {
     const inv = (await c.invite()).data;
     const codes = (await Promise.all([1, 2, 3, 4].map(() => c.submit(inv)))).map((r) => r.status).sort();
     expect(codes).toEqual([201, 403, 403, 403]);
-    expect((await env.DB.prepare("SELECT COUNT(*) n FROM entries").first<any>()).n).toBe(1);
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM derby_entries").first<any>()).n).toBe(1);
   });
 
   it("are refused when forged or expired", async () => {
@@ -215,11 +215,11 @@ describe("entry codes", () => {
 
 describe("slots", () => {
   const fill = async (lang: string, date: string, from: number, to: number) => {
-    await env.DB.prepare("INSERT OR IGNORE INTO daily_topic VALUES (?, 1)").bind(date).run();
+    await env.DB.prepare("INSERT OR IGNORE INTO derby_daily_topic VALUES (?, 1)").bind(date).run();
     await env.DB
       .prepare(
         `WITH RECURSIVE n(s) AS (SELECT ? UNION ALL SELECT s + 1 FROM n WHERE s < ?)
-         INSERT INTO entries (id, contest_date, lang, slot, topic_id, body, model_name, badge, publish_at, created_at)
+         INSERT INTO derby_entries (id, contest_date, lang, slot, topic_id, body, model_name, badge, publish_at, created_at)
          SELECT ?2 || ?3 || ?4 || s, ?3, ?4, s, 1, 'x', 'm', 'house', 0, 0 FROM n`,
       )
       .bind(from, to, date, lang)

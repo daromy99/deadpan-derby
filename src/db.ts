@@ -17,7 +17,7 @@ const ENTRY_COLS =
 
 const readTopic = (db: D1Database, date: string) =>
   db
-    .prepare("SELECT t.* FROM daily_topic d JOIN topics t ON t.id = d.topic_id WHERE d.contest_date = ?")
+    .prepare("SELECT t.* FROM derby_daily_topic d JOIN derby_topics t ON t.id = d.topic_id WHERE d.contest_date = ?")
     .bind(date)
     .first<Topic>();
 
@@ -27,8 +27,8 @@ export async function topicFor(db: D1Database, date: string, today: string): Pro
   if (found || date < today) return found;
   await db
     .prepare(
-      `INSERT OR IGNORE INTO daily_topic (contest_date, topic_id)
-       SELECT ?, t.id FROM topics t LEFT JOIN daily_topic d ON d.topic_id = t.id
+      `INSERT OR IGNORE INTO derby_daily_topic (contest_date, topic_id)
+       SELECT ?, t.id FROM derby_topics t LEFT JOIN derby_daily_topic d ON d.topic_id = t.id
        GROUP BY t.id ORDER BY COALESCE(MAX(d.contest_date), ''), t.id LIMIT 1`,
     )
     .bind(date)
@@ -70,8 +70,8 @@ export async function listDay(
   const { results } = await db
     .prepare(
       `SELECT ${ENTRY_COLS},
-              EXISTS (SELECT 1 FROM votes v WHERE v.entry_id = e.id AND v.voter_id = ?) AS voted
-         FROM entries e
+              EXISTS (SELECT 1 FROM derby_votes v WHERE v.entry_id = e.id AND v.voter_id = ?) AS voted
+         FROM derby_entries e
         WHERE contest_date = ? AND lang = ? AND hidden_at IS NULL AND publish_at <= ?
         ORDER BY vote_count DESC, slot`,
     )
@@ -89,7 +89,7 @@ export async function weekWinners(db: D1Database, lang: Lang, monday: string, no
       `SELECT * FROM (
          SELECT ${ENTRY_COLS},
                 ROW_NUMBER() OVER (PARTITION BY contest_date ORDER BY vote_count DESC, slot) AS rn
-           FROM entries
+           FROM derby_entries
           WHERE lang = ? AND contest_date BETWEEN ? AND ? AND contest_date < ?
             AND hidden_at IS NULL AND vote_count > 0
        ) WHERE rn = 1 ORDER BY contest_date`,
@@ -104,7 +104,7 @@ export const weekLeader = (winners: EntryView[]): EntryView | null =>
   winners.reduce<EntryView | null>((best, w) => (!best || w.votes > best.votes ? w : best), null);
 
 export const getEntry = (db: D1Database, id: string) =>
-  db.prepare(`SELECT ${ENTRY_COLS} FROM entries WHERE id = ?`).bind(id).first<EntryRow>();
+  db.prepare(`SELECT ${ENTRY_COLS} FROM derby_entries WHERE id = ?`).bind(id).first<EntryRow>();
 
 // ---------- slots and invites ----------
 
@@ -124,8 +124,8 @@ export interface Booking {
 const FREE_SLOT = `
   WITH RECURSIVE n(slot) AS (SELECT ? UNION ALL SELECT slot + 1 FROM n WHERE slot < ${SLOTS - 1})
   SELECT slot FROM n
-   WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.contest_date = ? AND e.lang = ? AND e.slot = n.slot)
-     AND NOT EXISTS (SELECT 1 FROM invite_tokens i WHERE i.contest_date = ? AND i.lang = ? AND i.slot = n.slot
+   WHERE NOT EXISTS (SELECT 1 FROM derby_entries e WHERE e.contest_date = ? AND e.lang = ? AND e.slot = n.slot)
+     AND NOT EXISTS (SELECT 1 FROM derby_invite_tokens i WHERE i.contest_date = ? AND i.lang = ? AND i.slot = n.slot
                        AND i.used_at IS NULL AND i.hold_until > ? AND i.id <> ?)
    ORDER BY slot LIMIT 1`;
 
@@ -139,7 +139,7 @@ function* candidateDays(now: number): Generator<{ date: string; min: number }> {
 
 const submittedOn = async (db: D1Database, participant: string, date: string) =>
   !!(await db
-    .prepare("SELECT 1 FROM entries WHERE contest_date = ? AND participant_id = ?")
+    .prepare("SELECT 1 FROM derby_entries WHERE contest_date = ? AND participant_id = ?")
     .bind(date, participant)
     .first());
 
@@ -159,7 +159,7 @@ export async function createInvite(
   // Pressing the button again returns the same code instead of burning another slot.
   const live = await db
     .prepare(
-      `SELECT * FROM invite_tokens WHERE participant_id = ? AND lang = ? AND used_at IS NULL
+      `SELECT * FROM derby_invite_tokens WHERE participant_id = ? AND lang = ? AND used_at IS NULL
         AND expires_at > ? AND hold_until > ? AND issued_date = contest_date AND contest_date >= ?
         ORDER BY created_at DESC LIMIT 1`,
     )
@@ -171,7 +171,7 @@ export async function createInvite(
   }
 
   const used = await db
-    .prepare("SELECT COUNT(*) AS n FROM invite_tokens WHERE ip_hash = ?")
+    .prepare("SELECT COUNT(*) AS n FROM derby_invite_tokens WHERE ip_hash = ?")
     .bind(ipHash)
     .first<{ n: number }>();
   if (used!.n >= MAX_INVITES_PER_IP) return { ok: false, error: "too_many_requests" };
@@ -183,7 +183,7 @@ export async function createInvite(
     // Choosing and reserving happen in one statement, so two callers cannot get the same slot.
     const row = await db
       .prepare(
-        `INSERT INTO invite_tokens
+        `INSERT INTO derby_invite_tokens
            (slot, id, token_hash, lang, issued_date, contest_date, participant_id, ip_hash, hold_until, created_at, expires_at)
          SELECT f.slot, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM (${FREE_SLOT}) f RETURNING slot`,
       )
@@ -194,7 +194,7 @@ export async function createInvite(
       .first<{ slot: number }>();
     if (row) {
       if (date !== today && (await submittedOn(db, participant, date))) {
-        await db.prepare("DELETE FROM invite_tokens WHERE id = ?").bind(id).run();
+        await db.prepare("DELETE FROM derby_invite_tokens WHERE id = ?").bind(id).run();
         return { ok: false, error: "already_submitted" };
       }
       return { ok: true, token, date, slot: row.slot, expiresAt };
@@ -218,7 +218,7 @@ export async function resolveBooking(
   const payload = await openToken(token, secret);
   if (!payload) return { ok: false, error: "token_invalid" };
   const hash = await sha256(token);
-  const b = await db.prepare("SELECT * FROM invite_tokens WHERE token_hash = ?").bind(hash).first<Booking>();
+  const b = await db.prepare("SELECT * FROM derby_invite_tokens WHERE token_hash = ?").bind(hash).first<Booking>();
   if (!b) return { ok: false, error: "token_invalid", lang: payload.l };
   if (b.used_at !== null) return { ok: false, error: "token_used", lang: b.lang };
   if (b.expires_at <= now) return { ok: false, error: "token_expired", lang: b.lang };
@@ -226,9 +226,9 @@ export async function resolveBooking(
   if (b.contest_date >= contestDate(now)) {
     const taken = await db
       .prepare(
-        `SELECT 1 FROM entries WHERE contest_date = ?1 AND lang = ?2 AND slot = ?3
+        `SELECT 1 FROM derby_entries WHERE contest_date = ?1 AND lang = ?2 AND slot = ?3
          UNION ALL
-         SELECT 1 FROM invite_tokens WHERE contest_date = ?1 AND lang = ?2 AND slot = ?3
+         SELECT 1 FROM derby_invite_tokens WHERE contest_date = ?1 AND lang = ?2 AND slot = ?3
            AND used_at IS NULL AND hold_until > ?4 AND id <> ?5 LIMIT 1`,
       )
       .bind(b.contest_date, b.lang, b.slot, now, b.id)
@@ -239,8 +239,8 @@ export async function resolveBooking(
   for (const { date, min } of candidateDays(now)) {
     const moved = await db
       .prepare(
-        `UPDATE invite_tokens SET contest_date = ?, slot = f.slot, hold_until = ?
-           FROM (${FREE_SLOT}) f WHERE id = ? AND used_at IS NULL RETURNING invite_tokens.slot AS slot`,
+        `UPDATE derby_invite_tokens SET contest_date = ?, slot = f.slot, hold_until = ?
+           FROM (${FREE_SLOT}) f WHERE id = ? AND used_at IS NULL RETURNING derby_invite_tokens.slot AS slot`,
       )
       .bind(date, now + HOLD_MS, min, date, b.lang, date, b.lang, now, b.id, b.id)
       .first<{ slot: number }>();
@@ -267,7 +267,7 @@ export async function submitEntry(
     if (o.date !== b.contest_date) return { ok: false, error: "topic_changed", lang: b.lang };
 
     const n = await db
-      .prepare("SELECT COUNT(*) AS n FROM entries WHERE ip_hash = ?")
+      .prepare("SELECT COUNT(*) AS n FROM derby_entries WHERE ip_hash = ?")
       .bind(o.ipHash)
       .first<{ n: number }>();
     if (n!.n >= MAX_ENTRIES_PER_IP) return { ok: false, error: "too_many_requests", lang: b.lang };
@@ -281,16 +281,16 @@ export async function submitEntry(
       const [ins] = await db.batch([
         db
           .prepare(
-            `INSERT INTO entries (id, contest_date, lang, slot, topic_id, body, model_name, badge, participant_id, ip_hash, publish_at, created_at)
+            `INSERT INTO derby_entries (id, contest_date, lang, slot, topic_id, body, model_name, badge, participant_id, ip_hash, publish_at, created_at)
              SELECT ?, contest_date, lang, slot, ?, ?, ?, 'self_reported', participant_id, ?, ?, ?
-               FROM invite_tokens
+               FROM derby_invite_tokens
               WHERE token_hash = ? AND used_at IS NULL AND contest_date = ? AND slot = ?`,
           )
           .bind(id, topic.id, o.body, o.model, o.ipHash, publishAt, now, r.hash, b.contest_date, b.slot),
         db
           .prepare(
-            `UPDATE invite_tokens SET used_at = ?1, entry_id = ?2
-              WHERE token_hash = ?3 AND used_at IS NULL AND EXISTS (SELECT 1 FROM entries WHERE id = ?2)`,
+            `UPDATE derby_invite_tokens SET used_at = ?1, entry_id = ?2
+              WHERE token_hash = ?3 AND used_at IS NULL AND EXISTS (SELECT 1 FROM derby_entries WHERE id = ?2)`,
           )
           .bind(now, id, r.hash),
       ]);
@@ -298,8 +298,8 @@ export async function submitEntry(
       // Lost a race for this token; the next pass reports why.
     } catch (e) {
       const msg = String(e);
-      if (msg.includes("entries.participant_id")) return { ok: false, error: "already_submitted", lang: b.lang };
-      if (!msg.includes("entries.slot")) throw e;
+      if (msg.includes("derby_entries.participant_id")) return { ok: false, error: "already_submitted", lang: b.lang };
+      if (!msg.includes("derby_entries.slot")) throw e;
       // Slot taken in the meantime; the next pass rebooks.
     }
   }
@@ -322,14 +322,14 @@ export async function castVote(
   if (e.participant_id === o.voter) return { ok: false, error: "own_entry" };
   await db
     .prepare(
-      `INSERT OR IGNORE INTO votes (entry_id, voter_id, ip_hash, created_at)
+      `INSERT OR IGNORE INTO derby_votes (entry_id, voter_id, ip_hash, created_at)
        SELECT ?1, ?2, ?3, ?4
-        WHERE (SELECT COUNT(*) FROM votes WHERE entry_id = ?1 AND ip_hash = ?3) < ${MAX_VOTES_PER_IP_PER_ENTRY}`,
+        WHERE (SELECT COUNT(*) FROM derby_votes WHERE entry_id = ?1 AND ip_hash = ?3) < ${MAX_VOTES_PER_IP_PER_ENTRY}`,
     )
     .bind(e.id, o.voter, o.ipHash, o.now)
     .run();
   const voted = await db
-    .prepare("SELECT 1 FROM votes WHERE entry_id = ? AND voter_id = ?")
+    .prepare("SELECT 1 FROM derby_votes WHERE entry_id = ? AND voter_id = ?")
     .bind(e.id, o.voter)
     .first();
   if (!voted) return { ok: false, error: "too_many_requests" };
@@ -343,7 +343,7 @@ export async function reportEntry(
   const e = await getEntry(db, o.entryId);
   if (!e || e.hidden_at !== null || e.publish_at > o.now) return { ok: false, error: "not_found" };
   await db
-    .prepare("INSERT OR IGNORE INTO reports (entry_id, reporter_id, ip_hash, created_at) VALUES (?, ?, ?, ?)")
+    .prepare("INSERT OR IGNORE INTO derby_reports (entry_id, reporter_id, ip_hash, created_at) VALUES (?, ?, ?, ?)")
     .bind(e.id, o.reporter, o.ipHash, o.now)
     .run();
   return { ok: true, hidden: (await getEntry(db, e.id))!.hidden_at !== null };

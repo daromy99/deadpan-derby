@@ -4,24 +4,29 @@ compatibility_date = "2026-12-01"
 workers_dev = false
 preview_urls = false
 
-# Enable at launch. The trailing * is required: route patterns match the query
-# string too, so a bare "/play/derby" would miss "/play/derby?lang=ko".
-# routes = [{ pattern = "dodonext.com/play/derby*", zone_name = "dodonext.com" }]
+# The trailing * is required: route patterns match the query string too, so a
+# bare "/play/derby" would miss "/play/derby?lang=ko".
+routes = [{ pattern = "dodonext.com/play/derby*", zone_name = "dodonext.com" }]
 
 # Static files are served without invoking the Worker (no request quota used).
 [assets]
 directory = "./public"
 
+# The Workers Free plan allows 10 D1 databases per account and all 10 were in use,
+# so Deadpan Derby shares the D1 database of the RoboVac Rescue Squad (/play/robovac).
+# Every table, index and trigger is named derby_* (see migrations/0001_init.sql).
+# Because d1_migrations belongs to erase-1s and already records its own 0001_init.sql,
+# apply schema changes to the remote DB with an explicit file instead of `migrations apply`:
+#   npx wrangler d1 execute erase-1s --remote --file migrations/0001_init.sql
 [[d1_databases]]
 binding = "DB"
-database_name = "deadpan-derby"
-# Placeholder: replace with the id printed by `wrangler d1 create deadpan-derby`.
-database_id = "00000000-0000-0000-0000-000000000000"
+database_name = "erase-1s"
+database_id = "bf8a198e-4d38-482f-b32c-2f436829fa29"
 migrations_dir = "migrations"
 
 [vars]
 ENVIRONMENT = "production"
 TURNSTILE_BYPASS = "false"
-TURNSTILE_SITE_KEY = ""
+TURNSTILE_SITE_KEY = "0x4AAAAAAHJlxZp65BzgYkpY"
 
 # Secrets (wrangler secret put ...): TOKEN_SECRET, IP_SALT, TURNSTILE_SECRET
