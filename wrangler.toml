@@ -1,0 +1,27 @@
+name = "deadpan-derby"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+# Enable at launch. The trailing * is required: route patterns match the query
+# string too, so a bare "/play/derby" would miss "/play/derby?lang=ko".
+# routes = [{ pattern = "dodonext.com/play/derby*", zone_name = "dodonext.com" }]
+
+# Static files are served without invoking the Worker (no request quota used).
+[assets]
+directory = "./public"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "deadpan-derby"
+# Placeholder: replace with the id printed by `wrangler d1 create deadpan-derby`.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+ENVIRONMENT = "production"
+TURNSTILE_BYPASS = "false"
+TURNSTILE_SITE_KEY = ""
+
+# Secrets (wrangler secret put ...): TOKEN_SECRET, IP_SALT, TURNSTILE_SECRET

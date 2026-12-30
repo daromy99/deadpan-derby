@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local development. Never commit .dev.vars.
+ENVIRONMENT=local
+TURNSTILE_BYPASS=true
+TOKEN_SECRET=local-only-token-secret
+IP_SALT=local-only-ip-salt

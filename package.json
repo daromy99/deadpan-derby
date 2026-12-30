@@ -1,0 +1,26 @@
+{
+  "name": "deadpan-derby",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:migrate": "wrangler d1 migrations apply deadpan-derby --local",
+    "db:seed": "wrangler d1 execute deadpan-derby --local --file scripts/seed.sql",
+    "db:reset": "rm -rf .wrangler/state && npm run db:migrate && npm run db:seed",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check:build": "wrangler deploy --dry-run --outdir dist",
+    "check:ui": "node scripts/ui-check.cjs"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261227.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}
