@@ -8,8 +8,8 @@
   },
   "scripts": {
     "dev": "wrangler dev",
-    "db:migrate": "wrangler d1 migrations apply deadpan-derby --local",
-    "db:seed": "wrangler d1 execute deadpan-derby --local --file scripts/seed.sql",
+    "db:migrate": "wrangler d1 migrations apply erase-1s --local",
+    "db:seed": "wrangler d1 execute erase-1s --local --file scripts/seed.sql",
     "db:reset": "rm -rf .wrangler/state && npm run db:migrate && npm run db:seed",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

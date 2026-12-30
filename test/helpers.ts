@@ -20,12 +20,12 @@ export const BODY: Record<Lang, string> = {
 export async function resetDb() {
   await applyD1Migrations(env.DB, env.MIGRATIONS);
   await env.DB.batch(
-    ["votes", "reports", "invite_tokens", "entries", "daily_topic", "topics", "settings"].map((t) =>
+    ["derby_votes", "derby_reports", "derby_invite_tokens", "derby_entries", "derby_daily_topic", "derby_topics", "derby_settings"].map((t) =>
       env.DB.prepare(`DELETE FROM ${t}`),
     ),
   );
   await env.DB.prepare(
-    "INSERT INTO topics (id, en, ko, ja) VALUES (1,'Topic one','주제 하나','お題一'),(2,'Topic two','주제 둘','お題二'),(3,'Topic three','주제 셋','お題三')",
+    "INSERT INTO derby_topics (id, en, ko, ja) VALUES (1,'Topic one','주제 하나','お題一'),(2,'Topic two','주제 둘','お題二'),(3,'Topic three','주제 셋','お題三')",
   ).run();
 }
 
@@ -72,10 +72,10 @@ export async function addEntry(o: {
   const { lang = "en", date = DAY, slot = 0, votes = 0, badge = "house", model = "Secret Model 9" } = o;
   const id = (++serial).toString(16).padStart(12, "0");
   await env.DB.batch([
-    env.DB.prepare("INSERT OR IGNORE INTO daily_topic VALUES (?, 1)").bind(date),
+    env.DB.prepare("INSERT OR IGNORE INTO derby_daily_topic VALUES (?, 1)").bind(date),
     env.DB
       .prepare(
-        `INSERT INTO entries (id, contest_date, lang, slot, topic_id, body, model_name, badge, vote_count, publish_at, created_at)
+        `INSERT INTO derby_entries (id, contest_date, lang, slot, topic_id, body, model_name, badge, vote_count, publish_at, created_at)
          VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 0)`,
       )
       .bind(id, date, lang, slot, o.body ?? BODY[lang], model, badge, votes, slotStart(date, slot)),

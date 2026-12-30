@@ -20,19 +20,19 @@ const cli = (...args) => execFileSync(wrangler, [...args, "--local", "--persist-
 const sql = (text) => {
   const file = path.join(state, "setup.sql");
   writeFileSync(file, text);
-  cli("d1", "execute", "deadpan-derby", "--file", file);
+  cli("d1", "execute", "erase-1s", "--file", file);
 };
 // Demo votes for finished days go through the votes table, so the triggers count them.
 const demoVotes = (lang, days, slot, n) =>
   `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})
-   INSERT INTO votes SELECT e.id, 'demo' || i, 'demo' || i, 0 FROM entries e, n
+   INSERT INTO derby_votes SELECT e.id, 'demo' || i, 'demo' || i, 0 FROM derby_entries e, n
     WHERE e.contest_date = '${kst(days)}' AND e.lang = '${lang}' AND e.slot = ${slot};`;
 
 async function main() {
   mkdirSync(shots, { recursive: true });
-  cli("d1", "migrations", "apply", "deadpan-derby");
-  sql(`INSERT INTO settings VALUES ('launch_date', '${kst(-2)}');`);
-  cli("d1", "execute", "deadpan-derby", "--file", "scripts/seed.sql");
+  cli("d1", "migrations", "apply", "erase-1s");
+  sql(`INSERT INTO derby_settings VALUES ('launch_date', '${kst(-2)}');`);
+  cli("d1", "execute", "erase-1s", "--file", "scripts/seed.sql");
   sql([
     demoVotes("en", -2, 57, 41), demoVotes("en", -2, 1, 28), demoVotes("en", -1, 29, 33), demoVotes("en", -1, 51, 19),
     demoVotes("ko", -2, 2, 37), demoVotes("ko", -2, 43, 22), demoVotes("ko", -1, 1, 26),
