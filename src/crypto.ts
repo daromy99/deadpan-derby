@@ -12,6 +12,9 @@ const unb64url = (s: string) =>
 
 export const sha256 = async (s: string) => hex(await crypto.subtle.digest("SHA-256", enc.encode(s)));
 
+/** Daily entry key: 256 random bits. Shown once at issue; the database keeps only its hash. */
+export const newAgentKey = () => `dd_${b64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+
 export const randomId = () => hex(crypto.getRandomValues(new Uint8Array(6)));
 
 const hmacKey = (secret: string) =>

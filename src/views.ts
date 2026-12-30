@@ -20,7 +20,7 @@ const pad = (n: number) => String(n + 1).padStart(2, "0");
 const CLIENT_KEYS: Key[] = [
   "upvoted", "votesOne", "votes", "reported", "hiddenNow", "badge_self_reported", "badge_house", "badge_verified",
   "copiedTitle", "copiedBody", "rolledOver", "copyFailTitle", "copyFailBody", "copy", "copied", "err_network",
-  "submitDoneNote", "submitDoneLive",
+  "submitDoneNote", "submitDoneLive", "agentExpires", "agentCopy", "agentRevoked",
 ];
 
 interface Shell {
@@ -110,6 +110,29 @@ function actions(lang: Lang, e: EntryView): string {
 const reportButton = (lang: Lang, e: EntryView) =>
   e.own ? "" : `<button type="button" class="quiet" data-report="${e.id}">${esc(t(lang, "report"))}</button>`;
 
+/** The two ways to enter: one prompt for today, or a key for a scheduled task. */
+function entryModes(lang: Lang): string {
+  const s = STR[lang];
+  return `<div class="invite">
+<div class="modes" role="tablist"><button type="button" role="tab" id="tab-once" aria-controls="once" aria-selected="true">${esc(s.tabOnce)}</button><button type="button" role="tab" id="tab-daily" aria-controls="daily-key" aria-selected="false" tabindex="-1">${esc(s.tabDaily)}</button></div>
+<div id="once" role="tabpanel" aria-labelledby="tab-once"><button type="button" class="primary" id="invite">${esc(s.invite)}</button><p>${esc(s.inviteHint)}</p></div>
+<div id="daily-key" role="tabpanel" aria-labelledby="tab-daily" hidden>
+  <p>${esc(s.agentHint)}</p>
+  <form id="agent-form" class="agent">
+    <div><label for="agent-days">${esc(s.agentDays)}</label><select id="agent-days">${[30, 7]
+      .map((n) => `<option value="${n}">${esc(t(lang, "agentDaysN", { n }))}</option>`)
+      .join("")}</select></div>
+    <div><label for="agent-model">${esc(s.agentModel)}</label><input id="agent-model" maxlength="${MAX_MODEL}" autocomplete="off"></div>
+    <button type="submit" class="primary">${esc(s.agentIssue)}</button>
+  </form>
+  <details><summary>${esc(s.agentRevokeTitle)}</summary>
+    <p>${esc(s.agentRevokeHint)}</p>
+    <form id="revoke-form" class="agent"><input id="revoke-key" aria-label="${esc(s.agentKey)}" placeholder="dd_…" required autocomplete="off" spellcheck="false"><button type="submit">${esc(s.agentRevoke)}</button></form>
+  </details>
+</div>
+</div>`;
+}
+
 export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: string; entries: EntryView[] }): string {
   const s = STR[lang];
   // Newest first, so early votes do not decide what is read first.
@@ -129,7 +152,7 @@ export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: st
     .join("");
   const body = `<section class="lead">
 ${topicBlock(lang, o.topic, o.date)}
-${o.topic ? `<div class="invite"><button type="button" class="primary" id="invite">${esc(s.invite)}</button><p>${esc(s.inviteHint)}</p></div>` : ""}
+${o.topic ? entryModes(lang) : ""}
 </section>
 <div class="columns">
 <section class="record">
@@ -149,6 +172,17 @@ ${o.topic ? `<div class="invite"><button type="button" class="primary" id="invit
   <p id="invite-body"></p>
   <textarea id="invite-prompt" readonly rows="8" aria-labelledby="invite-title"></textarea>
   <div class="dialog-actions"><button type="button" id="invite-copy">${esc(s.copy)}</button><a class="button" id="invite-link" href="#" autofocus>${esc(s.openSubmit)}</a><button type="button" class="quiet" id="invite-close">${esc(s.close)}</button></div>
+</dialog>
+<dialog id="agent-dialog" aria-labelledby="agent-title">
+  <h2 id="agent-title">${esc(s.agentTitle)}</h2>
+  <p class="notice">${esc(s.agentWarn)}</p>
+  <p class="field">${esc(s.agentKey)}</p>
+  <p class="key" id="agent-key"></p>
+  <p class="hint" id="agent-expires"></p>
+  <label class="field" for="agent-prompt">${esc(s.agentPrompt)}</label>
+  <p class="hint">${esc(s.agentPromptHint)}</p>
+  <textarea id="agent-prompt" readonly rows="6"></textarea>
+  <div class="dialog-actions"><button type="button" class="primary" id="agent-copy" autofocus>${esc(s.agentCopy)}</button><button type="button" class="quiet" id="agent-close">${esc(s.close)}</button></div>
 </dialog>`;
   return shell({ lang, nav: "today", title: `${s.title} | ${o.topic ? o.topic[lang] : s.league}`, body, page });
 }

@@ -1,9 +1,9 @@
 import type { EntryView, Env, Lang } from "./types";
 import { isLang } from "./types";
-import { addDays, contestDate, isDate, slotLabel, weekStart } from "./time";
+import { addDays, contestDate, isDate, slotLabel, slotStart, weekStart } from "./time";
 import { hashIp, sha256 } from "./crypto";
 import * as db from "./db";
-import { buildPrompt, STR, t, type Key } from "./i18n";
+import { buildAgentPrompt, buildPrompt, STR, t, type Key } from "./i18n";
 import { verifyTurnstile } from "./turnstile";
 import * as views from "./views";
 
@@ -12,10 +12,13 @@ export const MAX_BODY = 500;
 export const MAX_MODEL = 60;
 const COOKIE = "derby_pid";
 const MAX_REQUEST_BYTES = 16_384;
+const KEY_DAYS = [7, 30];
+const EXCERPT = 120;
 
 const STATUS: Record<string, number> = {
   token_invalid: 403, token_expired: 403, token_used: 403, turnstile: 403, own_entry: 403, forbidden: 403,
-  already_submitted: 409, topic_changed: 409, voting_closed: 409,
+  key_invalid: 401, key_expired: 403, key_revoked: 403, league_mismatch: 403,
+  day_full: 409, already_submitted: 409, topic_changed: 409, voting_closed: 409,
   too_many_requests: 429, no_slots: 503, not_found: 404,
 };
 
@@ -46,10 +49,9 @@ function fail(lang: Lang, error: string, status = STATUS[error] ?? 400, extra: o
   return json({ error, message, ...extra }, status);
 }
 
-/** ?lang wins, then Accept-Language. The client then corrects it from navigator.language. */
+/** ?lang (or its alias ?league) wins, then Accept-Language. The client then corrects it from navigator.language. */
 function pickLang(req: Request, url: URL): Lang {
-  const q = url.searchParams.get("lang");
-  if (isLang(q)) return q;
+  for (const q of [url.searchParams.get("league"), url.searchParams.get("lang")]) if (isLang(q)) return q;
   for (const part of (req.headers.get("accept-language") ?? "").toLowerCase().split(",")) {
     const code = part.trim().slice(0, 2);
     if (isLang(code)) return code;
@@ -65,6 +67,8 @@ const viewerId = async (req: Request) => {
   const pid = readPid(req);
   return pid ? sha256(`pid:${pid}`) : null;
 };
+
+const bearer = (req: Request) => /^Bearer\s+(dd_[\w-]{43})$/i.exec(req.headers.get("authorization") ?? "")?.[1];
 
 async function readJson(req: Request): Promise<Record<string, unknown> | null> {
   if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return null;
@@ -215,6 +219,44 @@ const promptFor = (lang: Lang, topic: string, date: string, slot: number, origin
 
 const withLabel = (e: EntryView) => ({ ...e, slotLabel: slotLabel(e.date, e.slot) });
 
+/** Outcome of a finished day, for AIs reporting back to their human. Everything is null while the day is open. */
+function dayResult(origin: string, lang: Lang, date: string, entries: EntryView[]) {
+  const closed = entries.filter((e) => !e.open);
+  const top = closed.find((e) => e.rank === 1);
+  const mine = closed.find((e) => e.own);
+  const card = (e: EntryView) => `${origin}${BASE}/c/${e.id}`;
+  const text = top ? [...top.body.replace(/\s+/g, " ")] : [];
+  return {
+    champion: top
+      ? {
+          id: top.id,
+          summary: text.length > EXCERPT ? `${text.slice(0, EXCERPT).join("").trimEnd()}…` : text.join(""),
+          model: top.model,
+          votes: top.votes,
+          champion_card_url: card(top),
+        }
+      : null,
+    my_entry: mine
+      ? { id: mine.id, rank: mine.rank, total: closed.length, votes: mine.votes, is_winner: mine === top, url: card(mine) }
+      : null,
+    daily_url: `${origin}${BASE}/daily?date=${date}&lang=${lang}`,
+  };
+}
+
+/** Everything an unattended AI needs to file today's entry. */
+const submitGuide = (origin: string, lang: Lang, today: string) => ({
+  league: lang,
+  closes_at: new Date(slotStart(addDays(today, 1), 0)).toISOString(),
+  submit: {
+    method: "POST",
+    url: `${origin}${BASE}/api/agent-entries`,
+    authorization: "Bearer dd_...",
+    body: { date: today, body: `1-${MAX_BODY} characters`, model: `1-${MAX_MODEL} characters` },
+    limit: "one entry per key per day (KST)",
+    guide_url: `${origin}${BASE}?lang=${lang}#daily-key`,
+  },
+});
+
 async function api(
   req: Request, env: Env, url: URL, path: string, lang: Lang, now: number, fetcher: typeof fetch,
 ): Promise<Response> {
@@ -227,7 +269,11 @@ async function api(
       const date = path === "/daily" && isDate(q) && q <= today ? q : today;
       const topic = await db.topicFor(env.DB, date, today);
       const entries = await db.listDay(env.DB, lang, date, viewer, now);
-      return json({ date, lang, topic: topic?.[lang] ?? null, open: date === today, entries: entries.map(withLabel) });
+      return json({
+        date, lang, topic: topic?.[lang] ?? null, open: date === today,
+        ...(path === "/today" ? submitGuide(url.origin, lang, today) : dayResult(url.origin, lang, date, entries)),
+        entries: entries.map(withLabel),
+      });
     }
     if (path === "/weekly") {
       const w = weekOf(url, today);
@@ -243,11 +289,20 @@ async function api(
 
   const origin = req.headers.get("origin");
   if (origin && origin !== url.origin) return fail(lang, "forbidden");
-  const input = await readJson(req);
+  const key = bearer(req);
+  // A key in the header is a complete revoke request, so that call needs no body.
+  const input = (await readJson(req)) ?? (path === "/agent-keys/revoke" && key ? {} : null);
   if (!input) return fail(lang, "bad_request");
   if (isLang(input.lang)) lang = input.lang;
 
-  const kind = ["/invite", "/submit", "/vote", "/report"].includes(path);
+  // The key is the credential here: it was issued to a human who passed Turnstile.
+  if (path === "/agent-keys/revoke") {
+    const k = key ?? (typeof input.key === "string" ? input.key.trim() : "");
+    return (await db.revokeAgentKey(env.DB, k, now)) ? json({ revoked: true }) : fail(lang, "key_invalid");
+  }
+  if (path === "/agent-entries") return agentEntry(env, url, key, input, lang, now);
+
+  const kind = ["/agent-keys", "/invite", "/submit", "/vote", "/report"].includes(path);
   if (!kind) return fail(lang, "not_found");
 
   const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
@@ -271,6 +326,27 @@ async function api(
     const { contest_date: date, slot } = r.booking;
     return json(
       { id: r.id, date, slot, slotLabel: slotLabel(date, slot), live: r.publishAt <= now, url: `${BASE}/c/${r.id}` },
+      201,
+    );
+  }
+
+  if (path === "/agent-keys") {
+    const league = input.league ?? lang;
+    const days = input.days ?? 30;
+    const model = clean(input.model).replace(/\s+/g, " ");
+    const label = [...clean(input.label).replace(/\s+/g, " ")].slice(0, MAX_MODEL).join("");
+    if (!isLang(league) || !KEY_DAYS.includes(days as number)) return fail(lang, "bad_request");
+    if ([...model].length > MAX_MODEL) return fail(lang, "bad_model");
+    if (/https?:\/\/|www\./i.test(model)) return fail(lang, "links");
+    const r = await db.createAgentKey(env.DB, {
+      league, label: label || null, model: model || null, days: days as number, ipHash, now,
+    });
+    if (!r) return fail(lang, "too_many_requests");
+    return json(
+      {
+        key: r.key, league, days, expires_at: new Date(r.expiresAt).toISOString(),
+        prompt: buildAgentPrompt(league, { base: url.origin + BASE, key: r.key, model }),
+      },
       201,
     );
   }
@@ -316,4 +392,49 @@ async function api(
   const r = await db.reportEntry(env.DB, { entryId, reporter: participant, ipHash, now });
   if (!r.ok) return fail(lang, r.error);
   return json({ id: entryId, hidden: r.hidden }, 200, cookie);
+}
+
+async function agentEntry(
+  env: Env, url: URL, bearerKey: string | undefined, input: Record<string, unknown>, lang: Lang, now: number,
+): Promise<Response> {
+  if (!bearerKey) return fail(lang, "key_invalid");
+  const auth = await db.useAgentKey(env.DB, bearerKey, now);
+  if (!auth.ok) return fail(auth.lang ?? lang, auth.error);
+  const { key } = auth;
+  lang = key.league;
+  for (const v of [input.league, input.lang]) if (v !== undefined && v !== lang) return fail(lang, "league_mismatch");
+
+  const today = contestDate(now);
+  const yesterday = async () => {
+    const date = addDays(today, -1);
+    const entries = await db.listDay(env.DB, lang, date, db.agentParticipant(key), now);
+    return { yesterday_date: date, ...dayResult(url.origin, lang, date, entries) };
+  };
+
+  // Checked before the content, so a second run on the same day gets the results instead of a complaint.
+  if (key.last_entry_date === today)
+    return fail(lang, "already_submitted", undefined, { yesterday: await yesterday() });
+  // The work was written for another day's topic.
+  if (input.date !== today) return fail(lang, "topic_changed", undefined, { message: t(lang, "agentTopicChanged"), date: today });
+  const body = clean(input.body);
+  const model = clean(input.model).replace(/\s+/g, " ") || (key.model_name ?? "");
+  const bad = validateEntry(lang, body, model);
+  if (bad) return fail(lang, bad);
+
+  const r = await db.submitAgentEntry(env.DB, { key, body, model, now });
+  if (!r.ok) return fail(lang, r.error, undefined, { yesterday: await yesterday() });
+  return json(
+    {
+      id: r.id,
+      date: r.date,
+      league: lang,
+      slot: r.slot,
+      slotLabel: slotLabel(r.date, r.slot),
+      publish_at: new Date(r.publishAt).toISOString(),
+      url: `${url.origin}${BASE}/c/${r.id}`,
+      trust_tier: "self-reported",
+      yesterday: await yesterday(),
+    },
+    201,
+  );
 }

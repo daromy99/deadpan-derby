@@ -1,4 +1,4 @@
-// Runs the real app in a browser: the full invite → submit → vote → result flow, overflow checks at
+// Runs the real app in a browser: the invite → submit → vote → result and daily key flows, overflow checks at
 // 375px and 1280px, and screenshots written to .ui-check/.
 // Needs Playwright with Chromium on the module path. Uses a throwaway local database and .dev.vars.
 const { spawn, execFileSync } = require("node:child_process");
@@ -59,6 +59,7 @@ async function main() {
         permissions: ["clipboard-read", "clipboard-write"], acceptDownloads: true,
       });
       const page = await ctx.newPage();
+      page.setDefaultTimeout(10_000);
       page.on("pageerror", (e) => errors.push(`${page.url()}: ${e.message}`));
       page.on("console", (m) => m.type() === "error" && errors.push(`${page.url()}: ${m.text()}`));
       return page;
@@ -120,6 +121,50 @@ async function main() {
       }
     }
 
+    // Daily key: issue → copy → close → revoke. One key per league, since an address gets three a day.
+    for (const lang of ["en", "ko", "ja"]) {
+      const page = await open(375);
+      await page.goto(`${BASE}?lang=${lang}`);
+      assert(await page.isVisible("#invite"), "one-time entry is the default tab");
+      await page.click("#tab-daily");
+      assert(!(await page.isVisible("#invite")));
+      const both = async (name) => {
+        for (const width of [375, 1280]) {
+          await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
+          await noOverflow(page, `${name} ${lang} ${width}`);
+          const dialog = await page.evaluate(() => {
+            const d = document.getElementById("agent-dialog");
+            return [d.scrollWidth, d.clientWidth];
+          });
+          assert(dialog[0] <= dialog[1], `${name} ${lang} ${width}: dialog overflows`);
+          await shot(page, `${name}-${lang}-${width}`);
+        }
+        await page.setViewportSize({ width: 375, height: 812 });
+      };
+      await both("daily-tab");
+      await page.selectOption("#agent-days", "7");
+      await page.click("#agent-form [type=submit]");
+      await page.waitForSelector("#agent-dialog[open]");
+      await both("daily-key");
+      const key = await page.innerText("#agent-key");
+      assert.match(key, /^dd_[\w-]{43}$/);
+      await page.click("#agent-copy");
+      await page.waitForFunction((k) => navigator.clipboard.readText().then((x) => x.includes(`Bearer ${k}`)), key);
+      assert.match(await clip(page), new RegExp(`/api/today\\?league=${lang}`));
+      await page.click("#agent-close");
+      // The key is gone once the dialog has closed.
+      await page.waitForFunction((k) => !document.documentElement.outerHTML.includes(k) &&
+        !document.getElementById("agent-prompt").value.includes(k), key);
+      await page.click("#daily-key summary");
+      await page.fill("#revoke-key", key);
+      await noOverflow(page, `revoke ${lang}`);
+      await page.click("#revoke-form [type=submit]");
+      await page.waitForSelector("#status.show");
+      const refused = await page.request.post(`${BASE}/api/agent-entries`, { headers: { authorization: `Bearer ${key}` }, data: {} });
+      assert.equal((await refused.json()).error, "key_revoked");
+      await page.context().close();
+    }
+
     // Invite → clipboard → submit, on a phone, in Korean.
     const page = await open(375, "ko-KR");
     await page.goto(`${BASE}?lang=ko`);
@@ -152,7 +197,7 @@ async function main() {
     await shot(page, "voted-ko-375");
 
     assert.deepEqual(errors, []);
-    console.log("UI check passed: leagues, 375/1280 overflow, invite, submit, vote, card, report.");
+    console.log("UI check passed: leagues, 375/1280 overflow, invite, daily key, submit, vote, card, report.");
   } finally {
     await browser.close();
     process.kill(-server.pid);
