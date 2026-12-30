@@ -1,6 +1,6 @@
 import type { EntryRow, EntryView, Lang, Topic } from "./types";
-import { addDays, contestDate, slotOf, slotStart, SLOTS } from "./time";
-import { openToken, randomId, sha256, signToken, type TokenPayload } from "./crypto";
+import { addDays, contestDate, DAY_MS, slotOf, slotStart, SLOT_MS, SLOTS } from "./time";
+import { newAgentKey, openToken, randomId, sha256, signToken, type TokenPayload } from "./crypto";
 
 export const TOKEN_TTL_MS = 24 * 3_600_000;
 /** An unused invite blocks its slot for this long; the code itself stays valid for 24h. */
@@ -8,6 +8,8 @@ export const HOLD_MS = 60 * 60_000;
 export const MAX_INVITES_PER_IP = 10;
 export const MAX_ENTRIES_PER_IP = 5;
 export const MAX_VOTES_PER_IP_PER_ENTRY = 5;
+/** Lower than invites, because each key can file an entry every day until it expires. */
+export const MAX_AGENT_KEYS_PER_IP = 3;
 const BOOKING_HORIZON_DAYS = 7;
 
 const ENTRY_COLS =
@@ -304,6 +306,108 @@ export async function submitEntry(
     }
   }
   return { ok: false, error: "no_slots" };
+}
+
+// ---------- daily entry keys ----------
+
+export interface AgentKey {
+  id: string;
+  league: Lang;
+  model_name: string | null;
+  expires_at: number;
+  revoked_at: number | null;
+  last_entry_date: string | null;
+}
+
+/** Entries filed with a key belong to the key. Browser participants are bare hashes, so the two never collide. */
+export const agentParticipant = (key: AgentKey) => `agent:${key.id}`;
+
+/** Returns the plaintext key, or null once this address has used up today's allowance (ip_hash is salted per day). */
+export async function createAgentKey(
+  db: D1Database,
+  o: { league: Lang; label: string | null; model: string | null; days: number; ipHash: string; now: number },
+): Promise<{ key: string; expiresAt: number } | null> {
+  const key = newAgentKey();
+  const expiresAt = o.now + o.days * DAY_MS;
+  const row = await db
+    .prepare(
+      `INSERT INTO derby_agent_keys (id, key_hash, league, label, model_name, created_at, expires_at, ip_hash)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+        WHERE (SELECT COUNT(*) FROM derby_agent_keys WHERE ip_hash = ?8) < ${MAX_AGENT_KEYS_PER_IP} RETURNING id`,
+    )
+    .bind(randomId(), await sha256(key), o.league, o.label, o.model, o.now, expiresAt, o.ipHash)
+    .first();
+  return row ? { key, expiresAt } : null;
+}
+
+export type KeyError = "key_invalid" | "key_revoked" | "key_expired";
+type KeyResult = { ok: true; key: AgentKey } | { ok: false; error: KeyError; lang?: Lang };
+
+export async function useAgentKey(db: D1Database, key: string, now: number): Promise<KeyResult> {
+  const row = await db
+    .prepare("UPDATE derby_agent_keys SET last_used_at = ? WHERE key_hash = ? RETURNING *")
+    .bind(now, await sha256(key))
+    .first<AgentKey>();
+  if (!row) return { ok: false, error: "key_invalid" };
+  if (row.revoked_at !== null) return { ok: false, error: "key_revoked", lang: row.league };
+  if (row.expires_at <= now) return { ok: false, error: "key_expired", lang: row.league };
+  return { ok: true, key: row };
+}
+
+/** False if there is no such key. Revoking twice keeps the first time. */
+export const revokeAgentKey = async (db: D1Database, key: string, now: number) =>
+  !!(await db
+    .prepare("UPDATE derby_agent_keys SET revoked_at = COALESCE(revoked_at, ?) WHERE key_hash = ? RETURNING id")
+    .bind(now, await sha256(key))
+    .first());
+
+/**
+ * Files an entry in the next free slot of today. Unlike invites it never rolls over to tomorrow,
+ * because the work was written for today's topic. The per-address entry limit does not apply:
+ * hosted AIs share addresses, and the key itself is limited to one entry a day.
+ */
+export async function submitAgentEntry(
+  db: D1Database,
+  o: { key: AgentKey; body: string; model: string; now: number },
+): Promise<
+  | { ok: true; id: string; date: string; slot: number; publishAt: number }
+  | { ok: false; error: KeyError | "already_submitted" | "day_full" }
+> {
+  const { key, now } = o;
+  const date = contestDate(now);
+  if (key.last_entry_date === date) return { ok: false, error: "already_submitted" };
+  const min = slotOf(now) + 1;
+  const topic = await topicFor(db, date, date);
+  if (min >= SLOTS || !topic) return { ok: false, error: "day_full" };
+
+  const id = randomId();
+  // One transaction: the slot is chosen and taken, and the key's day is spent, or nothing happens.
+  const [ins] = await db.batch<{ slot: number }>([
+    db
+      .prepare(
+        `INSERT INTO derby_entries (id, contest_date, lang, slot, topic_id, body, model_name, badge, participant_id, publish_at, created_at)
+         SELECT ?, ?, k.league, f.slot, ?, ?, ?, 'self_reported', ?, ? + f.slot * ${SLOT_MS}, ?
+           FROM derby_agent_keys k, (${FREE_SLOT}) f
+          WHERE k.id = ? AND k.revoked_at IS NULL AND k.last_entry_date IS NOT ? RETURNING slot`,
+      )
+      .bind(
+        id, date, topic.id, o.body, o.model, agentParticipant(key), slotStart(date, 0), now,
+        min, date, key.league, date, key.league, now, "",
+        key.id, date,
+      ),
+    db
+      .prepare(
+        "UPDATE derby_agent_keys SET last_entry_date = ? WHERE id = ? AND EXISTS (SELECT 1 FROM derby_entries WHERE id = ?)",
+      )
+      .bind(date, key.id, id),
+  ]);
+  const slot = ins!.results[0]?.slot;
+  if (slot !== undefined) return { ok: true, id, date, slot, publishAt: slotStart(date, slot) };
+
+  // Nothing was filed: the key was used or revoked in the meantime, or the day is full.
+  const again = await db.prepare("SELECT * FROM derby_agent_keys WHERE id = ?").bind(key.id).first<AgentKey>();
+  if (!again || again.revoked_at !== null) return { ok: false, error: "key_revoked" };
+  return { ok: false, error: again.last_entry_date === date ? "already_submitted" : "day_full" };
 }
 
 // ---------- votes and reports ----------

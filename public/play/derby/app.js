@@ -38,8 +38,8 @@ async function humanToken() {
   });
 }
 
-async function post(path, data) {
-  const turnstile = await humanToken();
+async function post(path, data, human = true) {
+  const turnstile = human ? await humanToken() : undefined;
   let res;
   try {
     res = await fetch(`${D.base}/api/${path}`, {
@@ -145,6 +145,67 @@ if ($("invite")) {
     else $("invite-prompt").select();
   });
   $("invite-close").addEventListener("click", () => dlg.close());
+}
+
+// ---------- daily key ----------
+if ($("daily-key")) {
+  const tabs = [$("tab-once"), $("tab-daily")];
+  const pick = (tab) => {
+    for (const x of tabs) {
+      const on = x === tab;
+      x.setAttribute("aria-selected", on);
+      x.tabIndex = on ? 0 : -1;
+      $(x.getAttribute("aria-controls")).hidden = !on;
+    }
+  };
+  for (const [i, tab] of tabs.entries()) {
+    tab.addEventListener("click", () => pick(tab));
+    tab.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+      pick(tabs[1 - i]);
+      tabs[1 - i].focus();
+    });
+  }
+  if (location.hash === "#daily-key") pick(tabs[1]);
+
+  const dlg = $("agent-dialog");
+  const busy = (form, work) => form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = form.querySelector("[type=submit]");
+    btn.disabled = true;
+    try {
+      await work();
+    } catch (e) {
+      say(e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  busy($("agent-form"), async () => {
+    const r = await post("agent-keys", { days: Number($("agent-days").value), model: $("agent-model").value });
+    const kst = new Date(Date.parse(r.expires_at) + 9 * 3600e3).toISOString();
+    $("agent-key").textContent = r.key;
+    $("agent-expires").textContent = fmt(D.s.agentExpires, { date: `${kst.slice(0, 10)} ${kst.slice(11, 16)}` });
+    $("agent-prompt").value = r.prompt;
+    $("agent-copy").textContent = D.s.agentCopy;
+    dlg.showModal();
+    dlg.scrollTop = 0;
+  });
+  $("agent-copy").addEventListener("click", async () => {
+    if (await copyText($("agent-prompt").value)) $("agent-copy").textContent = D.s.copied;
+    else $("agent-prompt").select();
+  });
+  $("agent-close").addEventListener("click", () => dlg.close());
+  // The key exists nowhere else on the page, so closing really is the last look at it.
+  dlg.addEventListener("close", () => {
+    $("agent-key").textContent = "";
+    $("agent-prompt").value = "";
+  });
+  busy($("revoke-form"), async () => {
+    await post("agent-keys/revoke", { key: $("revoke-key").value }, false);
+    $("revoke-key").value = "";
+    say(D.s.agentRevoked);
+  });
 }
 
 // ---------- submit ----------
