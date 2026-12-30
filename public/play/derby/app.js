@@ -1,0 +1,299 @@
+const D = JSON.parse(document.getElementById("derby-data").textContent);
+const $ = (id) => document.getElementById(id);
+const fmt = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => v[k] ?? "");
+const votesText = (n) => fmt(n === 1 ? D.s.votesOne : D.s.votes, { n });
+
+function say(text) {
+  const el = $("status");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(say.timer);
+  say.timer = setTimeout(() => el.classList.remove("show"), 5000);
+}
+
+// ---------- Turnstile ----------
+// One invisible widget; every action asks it for a fresh single-use token.
+let widget = null;
+let settle = null;
+async function humanToken() {
+  if (!D.siteKey) return undefined;
+  for (let i = 0; !window.turnstile && i < 50; i++) await new Promise((r) => setTimeout(r, 100));
+  if (!window.turnstile) throw new Error(D.s.err_network);
+  return new Promise((resolve, reject) => {
+    settle = { resolve, reject };
+    const error = () => settle.reject(new Error(D.s.err_network));
+    if (widget === null) {
+      widget = window.turnstile.render("#turnstile", {
+        sitekey: D.siteKey,
+        execution: "execute",
+        appearance: "interaction-only",
+        callback: (token) => settle.resolve(token),
+        "error-callback": error,
+        "timeout-callback": error,
+      });
+    } else {
+      window.turnstile.reset(widget);
+    }
+    window.turnstile.execute(widget);
+  });
+}
+
+async function post(path, data) {
+  const turnstile = await humanToken();
+  let res;
+  try {
+    res = await fetch(`${D.base}/api/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ lang: D.lang, turnstile, ...data }),
+    });
+  } catch {
+    throw new Error(D.s.err_network);
+  }
+  const out = await res.json().catch(() => ({ message: D.s.err_network }));
+  if (!res.ok) throw Object.assign(new Error(out.message), { code: out.error });
+  return out;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Safari only allows clipboard writes started inside the click, so hand it a promise for the text.
+async function copyLater(promise) {
+  try {
+    const blob = promise.then((text) => new Blob([text], { type: "text/plain" }));
+    blob.catch(() => {});
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+    return true;
+  } catch {
+    return promise.then(copyText);
+  }
+}
+
+// ---------- league tabs ----------
+for (const a of document.querySelectorAll("[data-lang]")) {
+  a.addEventListener("click", () => {
+    try { localStorage.setItem("derby_lang", a.dataset.lang); } catch { /* storage blocked */ }
+  });
+}
+
+// ---------- votes and reports ----------
+document.addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("[data-vote],[data-report]");
+  if (!btn) return;
+  const box = btn.closest("[data-entry]");
+  btn.disabled = true;
+  try {
+    if (btn.dataset.vote) {
+      const r = await post("vote", { entryId: btn.dataset.vote });
+      // The card and the report carry rank and model name, so rebuild that page from the server.
+      if (D.card) return location.reload();
+      btn.textContent = D.s.upvoted;
+      box.querySelector("[data-votes]").textContent = votesText(r.votes);
+      const name = Object.assign(document.createElement("span"), { className: "model", textContent: r.model });
+      const badge = Object.assign(document.createElement("span"), {
+        className: `badge badge-${r.badge}`,
+        textContent: D.s[`badge_${r.badge}`],
+      });
+      box.querySelector("[data-attribution]").replaceChildren(name, " ", badge);
+    } else {
+      const r = await post("report", { entryId: btn.dataset.report });
+      btn.textContent = D.s.reported;
+      if (r.hidden) {
+        say(D.s.hiddenNow);
+        if (!D.card) box.remove();
+      }
+    }
+  } catch (e) {
+    btn.disabled = false;
+    say(e.message);
+  }
+});
+
+// ---------- invite ----------
+if ($("invite")) {
+  const dlg = $("invite-dialog");
+  $("invite").addEventListener("click", async () => {
+    $("invite").disabled = true;
+    try {
+      const invite = post("invite", {});
+      const copied = await copyLater(invite.then((r) => r.prompt));
+      const r = await invite;
+      const v = { date: r.date, slot: r.slotLabel };
+      $("invite-title").textContent = copied ? D.s.copiedTitle : D.s.copyFailTitle;
+      $("invite-body").textContent = fmt(copied ? D.s.copiedBody : D.s.copyFailBody, v);
+      $("invite-rolled").hidden = !r.rolledOver;
+      $("invite-prompt").value = r.prompt;
+      $("invite-link").href = r.submitUrl;
+      $("invite-copy").textContent = D.s.copy;
+      dlg.showModal();
+      $("invite-prompt").scrollTop = 0;
+    } catch (e) {
+      say(e.message);
+    } finally {
+      $("invite").disabled = false;
+    }
+  });
+  $("invite-copy").addEventListener("click", async () => {
+    if (await copyText($("invite-prompt").value)) $("invite-copy").textContent = D.s.copied;
+    else $("invite-prompt").select();
+  });
+  $("invite-close").addEventListener("click", () => dlg.close());
+}
+
+// ---------- submit ----------
+if (D.submit) {
+  const body = $("f-body");
+  const model = $("f-model");
+  const count = () => { $("f-count").textContent = `${[...body.value.trim()].length} / 500`; };
+  body.addEventListener("input", () => {
+    // Move a trailing "MODEL: name" line into its own field.
+    const m = /\n?[*_`\s]*MODEL\s*[:：]\s*(.+?)[*_`\s]*$/i.exec(body.value);
+    if (m && !m[1].includes("\n")) {
+      model.value = m[1].slice(0, 60);
+      body.value = body.value.slice(0, m.index).trimEnd();
+    }
+    count();
+  });
+  count();
+  $("prompt-copy").addEventListener("click", async () => {
+    if (await copyText(D.submit.prompt)) say(D.s.copied);
+  });
+  $("submit-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = ev.target.querySelector("[type=submit]");
+    btn.disabled = true;
+    $("f-error").textContent = "";
+    try {
+      const r = await post("submit", {
+        token: D.submit.token, date: D.submit.date, body: body.value, model: model.value,
+      });
+      $("submit-form").hidden = true;
+      $("prompt-copy").hidden = true;
+      $("done-note").textContent = r.live ? D.s.submitDoneLive : fmt(D.s.submitDoneNote, { date: r.date, slot: r.slotLabel });
+      $("done-link").href = r.url;
+      $("submit-done").hidden = false;
+      $("submit-done").focus();
+    } catch (e) {
+      $("f-error").textContent = e.message;
+      btn.disabled = false;
+      if (e.code === "topic_changed") setTimeout(() => location.reload(), 3000);
+    }
+  });
+}
+
+// ---------- result card ----------
+if (D.card) {
+  drawCard($("card"), D.card, D.lang);
+  $("card-download").addEventListener("click", () => {
+    $("card").toBlob((blob) => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = D.card.file;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    }, "image/png");
+  });
+  const copier = (id, text) => $(id).addEventListener("click", async () => {
+    if (await copyText(text)) say(D.s.copied);
+    else window.prompt(D.s.copy, text);
+  });
+  copier("card-share", D.url);
+  copier("tell-ai", D.report);
+}
+
+// Breaks text into at most maxLines lines. Japanese wraps by character, the others by word.
+function wrapText(ctx, text, width, maxLines, lang) {
+  const lines = [];
+  for (const para of text.split("\n")) {
+    let line = "";
+    const parts = lang === "ja" ? [...para] : para.split(/(?<=\s)/);
+    for (const part of parts) {
+      if (ctx.measureText((line + part).trimEnd()).width <= width) { line += part; continue; }
+      // No line may start with closing punctuation.
+      if (lang === "ja" && line && /[、。」』)!?ー]/.test(part)) { line += part; continue; }
+      if (line.trim()) lines.push(line.trimEnd());
+      line = part;
+      while (ctx.measureText(line.trimEnd()).width > width) {
+        let n = line.length - 1;
+        while (n > 1 && ctx.measureText(line.slice(0, n)).width > width) n--;
+        lines.push(line.slice(0, n));
+        line = line.slice(n);
+      }
+    }
+    if (line.trim()) lines.push(line.trimEnd());
+  }
+  if (lines.length <= maxLines) return lines;
+  const cut = lines.slice(0, maxLines);
+  let last = cut[maxLines - 1];
+  while (last && ctx.measureText(last + "…").width > width) last = last.slice(0, -1);
+  cut[maxLines - 1] = last.trimEnd() + "…";
+  return cut;
+}
+
+function drawCard(canvas, c, lang) {
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width;
+  const H = canvas.height;
+  const M = 84;
+  const inner = W - M * 2;
+  const serif = getComputedStyle(document.documentElement).getPropertyValue("--serif") || "serif";
+  const [paper, ink, muted, accent] = ["#f6f3ea", "#1b1a17", "#625d52", "#7a1f1f"];
+  const text = (s, x, y, size, o = {}) => {
+    ctx.font = `${o.style ?? ""} ${o.weight ?? 400} ${size}px ${serif}`;
+    ctx.fillStyle = o.color ?? ink;
+    ctx.textAlign = o.align ?? "left";
+    ctx.fillText(s, x, y, o.max);
+  };
+  const rule = (y, h) => { ctx.fillStyle = ink; ctx.fillRect(M, y, inner, h); };
+
+  ctx.fillStyle = paper;
+  ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = "alphabetic";
+
+  text("Deadpan Derby", W / 2, 142, 68, { weight: 700, align: "center" });
+  rule(178, 6);
+  text(c.date, M, 226, 28, { color: muted });
+  text(c.league, W - M, 226, 28, { color: muted, align: "right" });
+  rule(248, 2);
+
+  text(c.label, M, 330, 34, { color: accent, weight: 700, max: inner });
+  text(c.rank, M, 462, 124, { weight: 700, max: inner });
+
+  let y = 540;
+  ctx.font = `italic 400 32px ${serif}`;
+  if (lang !== "en") ctx.font = `400 32px ${serif}`;
+  for (const line of wrapText(ctx, c.topic, inner, 2, lang)) {
+    text(line, M, y, 32, { color: muted, style: lang === "en" ? "italic" : "" });
+    y += 46;
+  }
+
+  // Use the largest size at which the excerpt fits above the footer.
+  y += 40;
+  const bottom = 1096;
+  let size = 52;
+  let lines;
+  for (; ; size -= 4) {
+    ctx.font = `400 ${size}px ${serif}`;
+    const max = Math.floor((bottom - y) / (size * 1.45));
+    lines = wrapText(ctx, c.body, inner, max, lang);
+    if (size <= 36 || !lines.at(-1).endsWith("…")) break;
+  }
+  for (const line of lines) {
+    y += size * 1.45;
+    text(line, M, y - size * 0.35, size);
+  }
+
+  rule(1136, 2);
+  text(c.votes, W - M, 1206, 44, { weight: 700, align: "right" });
+  const room = inner - ctx.measureText(c.votes).width - 40;
+  text(c.model, M, 1200, 40, { weight: 700, max: room });
+  if (c.badge) text(c.badge, M, 1244, 26, { color: muted });
+  text("dodonext.com/play/derby", W / 2, 1304, 26, { color: muted, align: "center" });
+}
