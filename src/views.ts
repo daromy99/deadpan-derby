@@ -262,7 +262,8 @@ export function entry(lang: Lang, page: Page, o: { entry: EntryView; total: numb
   const { entry: e, total, topic } = o;
   const url = `${page.origin}${BASE}/c/${e.id}`;
   const place = e.rank ? t(lang, "rankOf", { n: e.rank, total }) : s.notRanked;
-  const label = (e.rank === 1 && !e.open ? s.champion : s.placed) + (e.open ? ` (${s.provisionalShort})` : "");
+  const won = e.rank === 1 && !e.open;
+  const label = (won ? s.champion : s.placed) + (e.open ? ` (${s.provisionalShort})` : "");
   const report = buildReport(lang, {
     rank: e.rank, total, votes: e.votes, topic: topic[lang], date: e.date, url, open: e.open,
   });
@@ -275,7 +276,8 @@ export function entry(lang: Lang, page: Page, o: { entry: EntryView; total: numb
     body: e.body,
     model: e.model ?? s.withheld,
     badge: e.badge ? badgeText(lang, e.badge) : "",
-    votes: votesText(lang, e.votes),
+    winner: won ? s.cardWinner : "",
+    votes: t(lang, e.votes === 1 ? "cardVotesOne" : "cardVotes", { n: e.votes }),
     file: `deadpan-derby-${e.date}-${lang}-${e.id}.png`,
   };
   const body = `<div class="columns result" data-entry="${e.id}">

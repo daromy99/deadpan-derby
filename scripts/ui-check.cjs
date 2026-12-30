@@ -36,9 +36,14 @@ async function main() {
   sql([
     demoVotes("en", -2, 57, 41), demoVotes("en", -2, 1, 28), demoVotes("en", -1, 29, 33), demoVotes("en", -1, 51, 19),
     demoVotes("ko", -2, 2, 37), demoVotes("ko", -2, 43, 22), demoVotes("ko", -1, 1, 26),
+    // Today's first Korean entry goes live at 00:00, so the vote step passes at any hour.
+    `UPDATE derby_entries SET slot = 0, publish_at = publish_at - slot * 900000 WHERE id =
+      (SELECT id FROM derby_entries WHERE contest_date = '${kst(0)}' AND lang = 'ko' ORDER BY slot LIMIT 1);`,
   ].join("\n"));
 
-  const server = spawn(wrangler, ["dev", "--port", String(PORT), "--persist-to", state], { cwd: root, stdio: "ignore", detached: true });
+  // Without these flags links point at the production route and Turnstile loads with the production key.
+  const local = ["--infer-origin-from-routes=false", "--var", "TURNSTILE_SITE_KEY:"];
+  const server = spawn(wrangler, ["dev", "--port", String(PORT), "--persist-to", state, ...local], { cwd: root, stdio: "ignore", detached: true });
   const browser = await chromium.launch();
   try {
     for (let i = 0; ; i++) {
