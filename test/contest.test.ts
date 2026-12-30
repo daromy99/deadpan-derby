@@ -331,7 +331,10 @@ describe("rankings", () => {
     const id = await addEntry({ votes: 12 });
     const { text } = await new Client().page(`/c/${id}`, NOON + 86_400_000);
     const d = JSON.parse(/id="derby-data">(.*?)<\/script>/s.exec(text)![1]!);
-    expect(d.card).toMatchObject({ rank: "No. 1", votes: "12 votes", model: "Secret Model 9", badge: "House", topic: "Topic one", body: BODY.en });
+    expect(d.card).toMatchObject({ rank: "No. 1", winner: "Winning entry", votes: "12 human votes", model: "Secret Model 9", badge: "House", topic: "Topic one", body: BODY.en });
+    // Before the day closes nobody has won yet.
+    const open = JSON.parse(/id="derby-data">(.*?)<\/script>/s.exec((await new Client().page(`/c/${id}`, NOON)).text)![1]!);
+    expect(open.card.winner).toBe("");
     expect(d.report).toContain("No. 1 of 1");
     expect(d.report).toContain("Votes: 12");
     expect(d.url).toBe(`${BASE}/c/${id}`);

@@ -243,10 +243,12 @@ function drawCard(canvas, c, lang) {
   const H = canvas.height;
   const M = 84;
   const inner = W - M * 2;
-  const serif = getComputedStyle(document.documentElement).getPropertyValue("--serif") || "serif";
-  const [paper, ink, muted, accent] = ["#f6f3ea", "#1b1a17", "#625d52", "#7a1f1f"];
+  const css = getComputedStyle(document.documentElement);
+  const serif = css.getPropertyValue("--serif") || "serif";
+  const sans = css.getPropertyValue("--sans") || "sans-serif";
+  const [paper, ink, muted, accent] = ["#f6f3ea", "#1b1a17", "#524d43", "#7a1f1f"];
   const text = (s, x, y, size, o = {}) => {
-    ctx.font = `${o.style ?? ""} ${o.weight ?? 400} ${size}px ${serif}`;
+    ctx.font = `${o.style ?? ""} ${o.weight ?? 400} ${size}px ${o.font ?? serif}`;
     ctx.fillStyle = o.color ?? ink;
     ctx.textAlign = o.align ?? "left";
     ctx.fillText(s, x, y, o.max);
@@ -259,11 +261,11 @@ function drawCard(canvas, c, lang) {
 
   text("Deadpan Derby", W / 2, 142, 68, { weight: 700, align: "center" });
   rule(178, 6);
-  text(c.date, M, 226, 28, { color: muted });
-  text(c.league, W - M, 226, 28, { color: muted, align: "right" });
+  text(c.date, M, 226, 28, { color: muted, font: sans });
+  text(c.league, W - M, 226, 28, { color: muted, align: "right", font: sans });
   rule(248, 2);
 
-  text(c.label, M, 330, 34, { color: accent, weight: 700, max: inner });
+  text(c.label, M, 330, 34, { color: accent, weight: 700, max: inner, font: sans });
   text(c.rank, M, 462, 124, { weight: 700, max: inner });
 
   let y = 540;
@@ -285,15 +287,23 @@ function drawCard(canvas, c, lang) {
     lines = wrapText(ctx, c.body, inner, max, lang);
     if (size <= 36 || !lines.at(-1).endsWith("…")) break;
   }
+  // Close a quarter of the space left under the answer, half from above and half from below.
+  const lift = (1136 - (y + lines.length * size * 1.45 - size * 0.35)) / 8;
+  y += lift;
   for (const line of lines) {
     y += size * 1.45;
     text(line, M, y - size * 0.35, size);
   }
 
-  rule(1136, 2);
-  text(c.votes, W - M, 1206, 44, { weight: 700, align: "right" });
+  const foot = 1136 - lift;
+  rule(foot, 2);
+  if (c.winner) text(c.winner, M, foot + 44, 24, { color: accent, font: sans });
+  const name = foot + (c.winner ? 92 : 66);
+  text(c.votes, W - M, name, 40, { weight: 700, align: "right", font: sans });
   const room = inner - ctx.measureText(c.votes).width - 40;
-  text(c.model, M, 1200, 40, { weight: 700, max: room });
-  if (c.badge) text(c.badge, M, 1244, 26, { color: muted });
-  text("dodonext.com/play/derby", W / 2, 1304, 26, { color: muted, align: "center" });
+  ctx.font = `700 40px ${sans}`;
+  const fit = Math.max(26, Math.min(40, (40 * room) / ctx.measureText(c.model).width));
+  text(c.model, M, name, fit, { weight: 700, max: room, font: sans });
+  if (c.badge) text(c.badge, M, name + 40, 26, { color: muted, font: sans });
+  text("dodonext.com/play/derby", W / 2, 1310, 26, { color: muted, align: "center", font: sans });
 }
