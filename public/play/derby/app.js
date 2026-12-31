@@ -14,13 +14,49 @@ function say(text) {
 // ---------- Turnstile ----------
 // One invisible widget; every action asks it for a single-use token.
 let widget = null;
-let settle = null;
+let settle = null; // the attempt currently waiting for the widget
+let waitTimer = null;
 let queue = Promise.resolve();
 // A token fetched ahead of a click waits here. Turnstile tokens are single-use and last five minutes.
 let cachedToken = null;
 let cachedAt = 0;
 let warming = null;
 const TOKEN_TTL = 4 * 60 * 1000;
+// A stalled widget (in-app browsers, a challenge nobody saw) must not hold the button on "Preparing…" forever.
+const TOKEN_WAIT = 12 * 1000;
+
+// Floats the widget as a card when Turnstile asks the visitor to tick a box.
+function showCheck(on) {
+  const el = $("turnstile");
+  if (el) el.classList.toggle("turnstile-active", on);
+}
+
+// Ends the attempt that is waiting; duplicate or late widget callbacks then do nothing.
+function finishToken(token) {
+  const attempt = settle;
+  if (!attempt) return;
+  settle = null;
+  clearTimeout(waitTimer);
+  waitTimer = null;
+  showCheck(false);
+  if (token) attempt.resolve(token);
+  else attempt.reject(new Error(D.s.err_network));
+}
+
+// The widget keeps the callbacks given to render for its whole life, so they all route through `settle`.
+function renderWidget() {
+  widget = window.turnstile.render("#turnstile", {
+    sitekey: D.siteKey,
+    execution: "execute",
+    appearance: "interaction-only",
+    callback: (token) => finishToken(token),
+    "error-callback": () => finishToken(null),
+    "timeout-callback": () => finishToken(null),
+    "expired-callback": () => finishToken(null),
+    "before-interactive-callback": () => { if (settle) showCheck(true); },
+    "after-interactive-callback": () => showCheck(false),
+  });
+}
 
 /** Prepares a token in the background so the next click does not wait for Turnstile. */
 function prewarm() {
@@ -52,21 +88,34 @@ async function freshToken() {
   for (let i = 0; !window.turnstile && i < 50; i++) await new Promise((r) => setTimeout(r, 100));
   if (!window.turnstile) throw new Error(D.s.err_network);
   return new Promise((resolve, reject) => {
-    settle = { resolve, reject };
-    const error = () => settle.reject(new Error(D.s.err_network));
-    if (widget === null) {
-      widget = window.turnstile.render("#turnstile", {
-        sitekey: D.siteKey,
-        execution: "execute",
-        appearance: "interaction-only",
-        callback: (token) => settle.resolve(token),
-        "error-callback": error,
-        "timeout-callback": error,
-      });
-    } else {
-      window.turnstile.reset(widget);
+    // An attempt still pending can no longer answer; release its caller before starting again.
+    finishToken(null);
+    const attempt = { resolve, reject };
+    settle = attempt;
+    waitTimer = setTimeout(() => {
+      if (settle !== attempt) return;
+      finishToken(null);
+      // A stalled widget stays stalled until it is reset, so the next click starts clean.
+      try { if (widget !== null) window.turnstile.reset(widget); } catch { /* widget is gone */ }
+    }, TOKEN_WAIT);
+    const run = () => {
+      if (settle !== attempt) return;
+      try {
+        if (widget === null) finishToken(null);
+        else window.turnstile.execute(widget);
+      } catch {
+        finishToken(null);
+      }
+    };
+    try {
+      if (widget === null) renderWidget();
+      else window.turnstile.reset(widget);
+    } catch {
+      finishToken(null);
+      return;
     }
-    window.turnstile.execute(widget);
+    // execute in the same tick as render/reset can be dropped while the widget is still starting up.
+    setTimeout(run, 0);
   });
 }
 
@@ -271,8 +320,8 @@ if ($("daily-key")) {
       x.tabIndex = on ? 0 : -1;
       $(x.getAttribute("aria-controls")).hidden = !on;
     }
-    // Opening the daily tab starts its token ahead of time.
-    if (tab === tabs[1]) prewarm();
+    // Either tab may need a token next, so start one ahead of time. A failed warm stays silent; the click reports it.
+    try { prewarm(); } catch { /* the click will try again */ }
   };
   for (const [i, tab] of tabs.entries()) {
     tab.addEventListener("click", () => pick(tab));
