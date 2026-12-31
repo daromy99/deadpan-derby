@@ -124,44 +124,52 @@ async function main() {
       }
     }
 
-    // Daily key: issue → copy → close → revoke. One key per league, since an address gets three a day.
+    // Automatic entry: one press copies the finished prompt, a second press reuses the key, and the pasted text cancels it.
     for (const lang of ["en", "ko", "ja"]) {
       const page = await open(375);
       await page.goto(`${BASE}?lang=${lang}`);
       assert(await page.isVisible("#invite"), "one-time entry is the default tab");
       await page.click("#tab-daily");
       assert(!(await page.isVisible("#invite")));
+      const visible = await page.innerText("body");
+      assert.doesNotMatch(visible, /\bkey\b|API|Turnstile|(^|\s)키([를가는 ]|$)|キー/im, `${lang}: developer terms on the page`);
       const both = async (name) => {
         for (const width of [375, 1280]) {
           await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
           await noOverflow(page, `${name} ${lang} ${width}`);
-          const dialog = await page.evaluate(() => {
-            const d = document.getElementById("agent-dialog");
-            return [d.scrollWidth, d.clientWidth];
-          });
-          assert(dialog[0] <= dialog[1], `${name} ${lang} ${width}: dialog overflows`);
           await shot(page, `${name}-${lang}-${width}`);
         }
         await page.setViewportSize({ width: 375, height: 812 });
       };
+      const enter = async () => {
+        await page.evaluate(() => navigator.clipboard.writeText(""));
+        await page.click("#agent-enter");
+        await page.waitForSelector("#agent-done:not(:empty)");
+        return clip(page);
+      };
+      const prompt = await enter();
+      const key = /Bearer (dd_[\w-]{43})/.exec(prompt)[1];
+      assert.match(prompt, new RegExp(`/api/today\\?league=${lang}`));
+      assert(!(await page.isVisible("#agent-dialog")));
+      assert(!(await page.content()).includes(key), "the key is not shown");
       await both("daily-tab");
-      await page.selectOption("#agent-days", "7");
-      await page.click("#agent-form [type=submit]");
+      assert.equal(await enter(), prompt);
+      // Without clipboard access the prompt is offered for manual copying.
+      await page.evaluate(() => {
+        navigator.clipboard.write = navigator.clipboard.writeText = () => Promise.reject(new Error("blocked"));
+      });
+      await page.click("#agent-enter");
       await page.waitForSelector("#agent-dialog[open]");
-      await both("daily-key");
-      const key = await page.innerText("#agent-key");
-      assert.match(key, /^dd_[\w-]{43}$/);
-      await page.click("#agent-copy");
-      await page.waitForFunction((k) => navigator.clipboard.readText().then((x) => x.includes(`Bearer ${k}`)), key);
-      assert.match(await clip(page), new RegExp(`/api/today\\?league=${lang}`));
+      assert.equal(await page.inputValue("#agent-prompt"), prompt);
+      await noOverflow(page, "manual copy");
       await page.click("#agent-close");
-      // The key is gone once the dialog has closed.
-      await page.waitForFunction((k) => !document.documentElement.outerHTML.includes(k) &&
-        !document.getElementById("agent-prompt").value.includes(k), key);
-      await page.click("#daily-key summary");
-      await page.fill("#revoke-key", key);
-      await noOverflow(page, `revoke ${lang}`);
-      await page.click("#revoke-form [type=submit]");
+      await page.click("#agent-stop");
+      await page.fill("#stop-text", "nothing here");
+      await page.click("#stop-form [type=submit]");
+      await page.waitForSelector("#stop-error:not(:empty)");
+      await both("daily-stop");
+      await page.fill("#stop-text", prompt);
+      await page.click("#stop-form [type=submit]");
       await page.waitForSelector("#status.show");
       const refused = await page.request.post(`${BASE}/api/agent-entries`, { headers: { authorization: `Bearer ${key}` }, data: {} });
       assert.equal((await refused.json()).error, "key_revoked");
