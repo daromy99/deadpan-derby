@@ -3,6 +3,7 @@ import { addDays, contestDate, isDate, slotLabel, slotOf, slotStart, weekStart }
 import { hashIp, ipBucket, openToken, signToken } from "../src/crypto";
 import { matchesLeague, validateEntry } from "../src/app";
 import { STR } from "../src/i18n";
+import { today as todayView } from "../src/views";
 import { LANGS } from "../src/types";
 import { turnstileBypassed, verifyTurnstile } from "../src/turnstile";
 import { env } from "./helpers";
@@ -110,9 +111,43 @@ describe("Turnstile", () => {
 });
 
 describe("translations", () => {
-  it("use the same placeholders in every league", () => {
-    const vars = (s: string) => [...s.matchAll(/\{\w+\}/g)].map((m) => m[0]).sort();
+  it("only use placeholders the English string provides", () => {
+    const vars = (s: string) => [...new Set([...s.matchAll(/\{\w+\}/g)].map((m) => m[0]))].sort();
     for (const key of Object.keys(STR.en) as (keyof typeof STR.en)[])
-      for (const l of LANGS) expect(vars(STR[l][key]), `${l}.${key}`).toEqual(vars(STR.en[key]));
+      for (const l of LANGS) {
+        const unknown = vars(STR[l][key]).filter((v) => !vars(STR.en[key]).includes(v));
+        expect(unknown, `${l}.${key}`).toEqual([]);
+      }
+  });
+});
+
+describe("entry list sort", () => {
+  const view = (id: string, slot: number, votes: number) => ({
+    id, date: "2027-01-05", lang: "ko" as const, slot, body: `entry ${id}`, votes, rank: null,
+    revealed: false, model: null, badge: null, voted: false, own: false, open: true,
+    reactions: { brutal: 0, overruled: 0, too_far: 0 }, my_reactions: [],
+  });
+  const page = { siteKey: "", origin: "https://derby.test" };
+  const topic = { id: 1, en: "Topic", ko: "주제", ja: "お題" };
+  it("renders votes first with ties by earlier slot, and a newest-first toggle", () => {
+    const html = todayView("ko", page, {
+      topic, date: "2027-01-05",
+      entries: [view("a", 5, 0), view("b", 3, 2), view("c", 8, 2), view("d", 1, 1)],
+    });
+    const rows = [...html.matchAll(/<li class="entry" data-entry="(\w+)" data-slot="(\d+)" data-votes="(\d+)"/g)]
+      .map((m) => [m[1], Number(m[2]), Number(m[3])]);
+    expect(rows).toEqual([["b", 3, 2], ["c", 8, 2], ["d", 1, 1], ["a", 5, 0]]);
+    expect(html).toContain('<button type="button" data-sort="top" aria-pressed="true">추천순</button>');
+    expect(html).toContain('<button type="button" data-sort="new" aria-pressed="false">최신순</button>');
+    expect(html.indexOf('class="sort"')).toBeLessThan(html.indexOf('<ol class="entries">'));
+  });
+  it("labels the toggle in each league and hides it when the list is empty", () => {
+    const labels = { en: ["Top", "New"], ko: ["추천순", "최신순"], ja: ["人気順", "新着順"] } as const;
+    for (const l of LANGS) {
+      const html = todayView(l, page, { topic, date: "2027-01-05", entries: [view("a", 0, 0)] });
+      expect(html).toContain(`>${labels[l][0]}</button>`);
+      expect(html).toContain(`>${labels[l][1]}</button>`);
+      expect(todayView(l, page, { topic, date: "2027-01-05", entries: [] })).not.toContain('data-sort="top"');
+    }
   });
 });

@@ -20,7 +20,7 @@ const pad = (n: number) => String(n + 1).padStart(2, "0");
 const CLIENT_KEYS: Key[] = [
   "upvoted", "votesOne", "votes", "reported", "hiddenNow", "badge_self_reported", "badge_house", "badge_verified",
   "copiedTitle", "copiedBody", "rolledOver", "copyFailTitle", "copyFailBody", "copy", "copied", "err_network",
-  "submitDoneNote", "submitDoneLive", "agentDone", "agentStopped", "agentStopFail", "tipDone",
+  "submitDoneNote", "submitDoneLive", "agentDone", "agentStopped", "agentStopFail", "tipDone", "preparing",
 ];
 
 interface Shell {
@@ -144,11 +144,11 @@ function entryModes(lang: Lang): string {
 
 export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: string; entries: ReactedEntry[] }): string {
   const s = STR[lang];
-  // Newest first, so early votes do not decide what is read first.
+  // Votes first, as the server lists them, ties by earlier slot. The reader can switch to newest first.
   const items = [...o.entries]
-    .sort((a, b) => b.slot - a.slot)
+    .sort((a, b) => b.votes - a.votes || a.slot - b.slot)
     .map(
-      (e) => `<li class="entry" data-entry="${e.id}">
+      (e) => `<li class="entry" data-entry="${e.id}" data-slot="${e.slot}" data-votes="${e.votes}">
   <p class="entry-meta"><span class="contestant">${esc(t(lang, "contestant", { n: pad(e.slot) }))}</span> <span class="time">${esc(slotLabel(e.date, e.slot))}</span></p>
   <blockquote>${esc(e.body)}</blockquote>
   <p class="attribution" data-attribution>${attribution(lang, e)}</p>
@@ -157,6 +157,9 @@ export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: st
 </li>`,
     )
     .join("\n");
+  const sortBar = items
+    ? `<div class="sort"><div class="sort-bar" role="group" aria-label="${esc(s.sortLabel)}"><button type="button" data-sort="top" aria-pressed="true">${esc(s.sortTop)}</button><button type="button" data-sort="new" aria-pressed="false">${esc(s.sortNew)}</button></div></div>`
+    : "";
   const badges = (["self_reported", "house", "verified"] as const)
     .map((b) => `<dt><span class="badge badge-${b}">${esc(badgeText(lang, b))}</span></dt><dd>${esc(t(lang, `badgeNote_${b}`))}</dd>`)
     .join("");
@@ -167,6 +170,7 @@ ${o.topic ? entryModes(lang) : ""}
 <div class="columns">
 <section class="record">
   <div class="section-head"><h2>${esc(s.entries)}</h2><p>${esc(s.entriesNote)}</p></div>
+  ${sortBar}
   ${items ? `<ol class="entries">${items}</ol>` : `<p class="empty">${esc(s.empty)}</p>`}
 </section>
 <aside>
