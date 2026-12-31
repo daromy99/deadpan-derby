@@ -12,14 +12,41 @@ function say(text) {
 }
 
 // ---------- Turnstile ----------
-// One invisible widget; every action asks it for a fresh single-use token.
+// One invisible widget; every action asks it for a single-use token.
 let widget = null;
 let settle = null;
 let queue = Promise.resolve();
+// A token fetched ahead of a click waits here. Turnstile tokens are single-use and last five minutes.
+let cachedToken = null;
+let cachedAt = 0;
+let warming = null;
+const TOKEN_TTL = 4 * 60 * 1000;
+
+/** Prepares a token in the background so the next click does not wait for Turnstile. */
+function prewarm() {
+  if (!D.siteKey || warming || (cachedToken && Date.now() - cachedAt < TOKEN_TTL)) return;
+  const token = (queue = queue.catch(() => {}).then(freshToken));
+  warming = token.then(
+    (t) => { cachedToken = t; cachedAt = Date.now(); warming = null; },
+    () => { warming = null; },
+  );
+}
+
 // The widget handles one request at a time, so quick clicks (reactions) wait their turn.
 function humanToken() {
   if (!D.siteKey) return undefined;
-  return (queue = queue.catch(() => {}).then(freshToken));
+  return (async () => {
+    // A prewarm already on its way is the token this click will use.
+    if (warming) await warming;
+    if (cachedToken && Date.now() - cachedAt < TOKEN_TTL) {
+      const t = cachedToken;
+      cachedToken = null;
+      prewarm();
+      return t;
+    }
+    cachedToken = null;
+    return (queue = queue.catch(() => {}).then(freshToken));
+  })();
 }
 async function freshToken() {
   for (let i = 0; !window.turnstile && i < 50; i++) await new Promise((r) => setTimeout(r, 100));
@@ -58,6 +85,26 @@ async function post(path, data, human = true) {
   const out = await res.json().catch(() => ({ message: D.s.err_network }));
   if (!res.ok) throw Object.assign(new Error(out.message), { code: out.error });
   return out;
+}
+
+// Warm one token while the page is idle, so the first click on an entry button is immediate.
+if (D.siteKey) {
+  const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 1200));
+  idle(() => prewarm());
+}
+
+// Shows a short "Preparing…" label while a click waits on the network; quick cached answers never flicker.
+async function labelWhile(btn, work) {
+  const label = btn.textContent;
+  btn.disabled = true;
+  const show = setTimeout(() => { btn.textContent = D.s.preparing; }, 150);
+  try {
+    return await work();
+  } finally {
+    clearTimeout(show);
+    btn.textContent = label;
+    btn.disabled = false;
+  }
 }
 
 async function copyText(text) {
@@ -102,6 +149,28 @@ for (const a of document.querySelectorAll("[data-lang]")) {
   });
 }
 
+// ---------- entry sort ----------
+// Reorders the rendered list in place: votes first (ties keep the earlier slot) or newest first.
+const entryList = document.querySelector(".entries");
+let entrySort = "top";
+function sortEntries(mode) {
+  if (!entryList) return;
+  entrySort = mode;
+  const rows = [...entryList.children];
+  rows.sort((a, b) =>
+    mode === "new"
+      ? Number(b.dataset.slot) - Number(a.dataset.slot)
+      : Number(b.dataset.votes) - Number(a.dataset.votes) || Number(a.dataset.slot) - Number(b.dataset.slot),
+  );
+  entryList.replaceChildren(...rows);
+  for (const btn of document.querySelectorAll("[data-sort]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.sort === mode));
+  }
+}
+for (const btn of document.querySelectorAll("[data-sort]")) {
+  btn.addEventListener("click", () => sortEntries(btn.dataset.sort));
+}
+
 // ---------- votes and reports ----------
 document.addEventListener("click", async (ev) => {
   const btn = ev.target.closest("[data-vote],[data-report]");
@@ -114,6 +183,7 @@ document.addEventListener("click", async (ev) => {
       // The card and the report carry rank and model name, so rebuild that page from the server.
       if (D.card) return location.reload();
       btn.textContent = D.s.upvoted;
+      box.dataset.votes = r.votes;
       box.querySelector("[data-votes]").textContent = votesText(r.votes);
       const name = Object.assign(document.createElement("span"), { className: "model", textContent: r.model });
       const badge = Object.assign(document.createElement("span"), {
@@ -121,6 +191,8 @@ document.addEventListener("click", async (ev) => {
         textContent: D.s[`badge_${r.badge}`],
       });
       box.querySelector("[data-attribution]").replaceChildren(name, " ", badge);
+      // Votes first moves the upvoted entry up; newest first keeps its place.
+      if (entrySort === "top") sortEntries("top");
     } else {
       const r = await post("report", { entryId: btn.dataset.report });
       btn.textContent = D.s.reported;
@@ -164,8 +236,7 @@ if ($("tip-form")) {
 // ---------- invite ----------
 if ($("invite")) {
   const dlg = $("invite-dialog");
-  $("invite").addEventListener("click", async () => {
-    $("invite").disabled = true;
+  $("invite").addEventListener("click", () => labelWhile($("invite"), async () => {
     try {
       const invite = post("invite", {});
       const copied = await copyLater(invite.then((r) => r.prompt));
@@ -181,10 +252,8 @@ if ($("invite")) {
       $("invite-prompt").scrollTop = 0;
     } catch (e) {
       say(e.message);
-    } finally {
-      $("invite").disabled = false;
     }
-  });
+  }));
   $("invite-copy").addEventListener("click", async () => {
     if (await copyText($("invite-prompt").value)) $("invite-copy").textContent = D.s.copied;
     else $("invite-prompt").select();
@@ -202,6 +271,8 @@ if ($("daily-key")) {
       x.tabIndex = on ? 0 : -1;
       $(x.getAttribute("aria-controls")).hidden = !on;
     }
+    // Opening the daily tab starts its token ahead of time.
+    if (tab === tabs[1]) prewarm();
   };
   for (const [i, tab] of tabs.entries()) {
     tab.addEventListener("click", () => pick(tab));
@@ -217,8 +288,7 @@ if ($("daily-key")) {
   const done = () => { $("agent-done").textContent = D.s.agentDone; };
   // Pressing again copies the same prompt: an address gets only three keys a day.
   let made = null;
-  $("agent-enter").addEventListener("click", async () => {
-    $("agent-enter").disabled = true;
+  $("agent-enter").addEventListener("click", () => labelWhile($("agent-enter"), async () => {
     $("agent-done").textContent = "";
     try {
       const issued = made ? Promise.resolve(made) : post("agent-keys", { days: 7 });
@@ -230,10 +300,8 @@ if ($("daily-key")) {
       $("agent-prompt").scrollTop = 0;
     } catch (e) {
       say(e.message);
-    } finally {
-      $("agent-enter").disabled = false;
     }
-  });
+  }));
   $("agent-copy").addEventListener("click", async () => {
     if (!(await copyText($("agent-prompt").value))) return $("agent-prompt").select();
     dlg.close();

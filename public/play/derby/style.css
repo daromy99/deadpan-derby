@@ -90,6 +90,13 @@ button:disabled { border-color: var(--line); color: var(--muted); cursor: defaul
 .section-head { padding-bottom: 12px; border-bottom: 1px solid var(--ink); }
 .section-head h2, aside h2, .table-title { font-size: 20px; }
 .section-head p { color: var(--muted); font-size: 15px; }
+/* Sort toggle above the entries list, right-aligned. */
+.sort { display: flex; justify-content: flex-end; margin-top: 12px; }
+.sort-bar { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 999px; }
+.sort-bar button { min-height: 34px; padding: 2px 14px; border: 0; border-radius: 999px; color: var(--muted); font-size: 14px; line-height: 1.2; white-space: nowrap; }
+.sort-bar button:hover { background: var(--paper); color: var(--ink); }
+.sort-bar [aria-pressed="true"] { background: var(--ink); color: var(--paper); font-weight: 700; }
+.sort-bar [aria-pressed="true"]:hover { background: var(--ink); color: var(--paper); }
 .entries { list-style: none; }
 .entry { padding: 22px 0 14px; border-bottom: 1px solid var(--line); }
 .entry-meta { display: flex; flex-wrap: wrap; gap: 0 12px; color: var(--muted); font-size: 14px; }
