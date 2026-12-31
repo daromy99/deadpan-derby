@@ -169,6 +169,9 @@ dialog textarea { font-size: 16px; line-height: 1.5; }
 .dialog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 16px; }
 .status { position: fixed; inset: auto 16px 16px; max-width: 480px; margin: 0 auto; padding: 12px 16px; background: var(--ink); color: var(--paper); font-size: 16px; visibility: hidden; }
 .status.show { visibility: visible; }
+/* The human check stays invisible and out of the flow until Turnstile needs a tick; then it floats as a card. */
+#turnstile { position: fixed; left: 50%; bottom: 24px; z-index: 1000; max-width: calc(100vw - 16px); transform: translateX(-50%); visibility: hidden; pointer-events: none; }
+#turnstile.turnstile-active { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); box-shadow: 0 8px 28px rgb(27 26 23 / 0.24); visibility: visible; pointer-events: auto; }
 
 /* Result page */
 .result { padding-top: 32px; }
