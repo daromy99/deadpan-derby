@@ -51,4 +51,13 @@ export interface EntryView {
   open: boolean;
 }
 
+export const REACTIONS = ["brutal", "overruled", "too_far"] as const;
+export type Reaction = (typeof REACTIONS)[number];
+
+export interface ReactedEntry extends EntryView {
+  reactions: Record<Reaction, number>;
+  my_reactions: Reaction[];
+}
+
+export const isReaction = (v: unknown): v is Reaction => REACTIONS.includes(v as Reaction);
 export const isLang = (v: unknown): v is Lang => LANGS.includes(v as Lang);

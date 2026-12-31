@@ -95,6 +95,9 @@ async function main() {
         ].map(([n, a, q = ""]) => [n, `${a}?lang=${lang}${q}`])) {
           await page.goto(BASE + p);
           await noOverflow(page, `${name} ${lang} ${width}`);
+          const rows = await page.$$eval(".reactions", (all) =>
+            all.map((g) => [new Set([...g.children].map((c) => c.offsetTop)).size, g.scrollWidth <= g.clientWidth]));
+          assert(rows.every(([lines, fits]) => lines === 1 && fits), `${name} ${lang} ${width}: reactions wrap`);
           if (lang !== "ja" || name === "today") await shot(page, `${name}-${lang}-${width}`);
           if (name === "daily-final" && lang !== "ja")
             champion[lang] = new URL(await page.getAttribute(".first a", "href"), BASE).href;
@@ -196,8 +199,50 @@ async function main() {
     assert.match(await first.locator(".votes").innerText(), /^1/);
     await shot(page, "voted-ko-375");
 
+    // Only a first place gets the "tell my AI" button.
+    const entryUrl = (id) => `${BASE}/c/${id}`;
+    const voted = await first.getAttribute("data-entry");
+    await page.goto(entryUrl(voted));
+    assert(await page.isVisible("#tell-ai"));
+    const { entries: finished } = await (await page.request.get(`${BASE}/api/daily?lang=ko&date=${kst(-1)}`)).json();
+    await page.goto(entryUrl(finished.find((e) => e.votes === 0).id));
+    assert.equal(await page.locator("#tell-ai").count(), 0);
+    await page.click("#card-share");
+    await page.waitForSelector("#status.show");
+    await shot(page, "result-unranked-ko-375");
+
+    // Reactions toggle and survive a reload; a tip is acknowledged and never listed.
+    for (const lang of ["ko", "en"]) {
+      const page = await open(375);
+      await page.goto(`${BASE}?lang=${lang}`);
+      const chips = page.locator(".entry").first().locator("[data-react]");
+      if (await chips.count()) {
+        const pressed = (i, on) => page.waitForFunction(([i, on]) =>
+          document.querySelectorAll("[data-react]")[i].getAttribute("aria-pressed") === on, [i, String(on)]);
+        await chips.nth(0).click();
+        await chips.nth(1).click();
+        await pressed(0, true);
+        await pressed(1, true);
+        await chips.nth(1).click();
+        await pressed(1, false);
+        await page.reload();
+        assert.deepEqual(await chips.evaluateAll((all) => all.map((c) => c.getAttribute("aria-pressed"))), ["true", "false", "false"]);
+        assert.match(await chips.nth(0).innerText(), /1$/);
+      }
+      await page.click(".tip summary");
+      const tip = lang === "ko" ? "팀장님이 제 푸딩을 드시고 공용인 줄 알았다고 하셨습니다." : "My manager ate my pudding and called it shared property.";
+      await page.fill("#tip-body", tip);
+      await page.click("#tip-form [type=submit]");
+      await page.waitForSelector("#tip-result:not(:empty)");
+      await noOverflow(page, `tip ${lang}`);
+      await page.screenshot({ path: path.join(shots, `reactions-tip-${lang}-375.png`), fullPage: true });
+      await page.reload();
+      assert(!(await page.content()).includes(tip));
+      await page.context().close();
+    }
+
     assert.deepEqual(errors, []);
-    console.log("UI check passed: leagues, 375/1280 overflow, invite, daily key, submit, vote, card, report.");
+    console.log("UI check passed: leagues, 375/1280 overflow, invite, daily key, submit, vote, card, report, reactions, tip.");
   } finally {
     await browser.close();
     process.kill(-server.pid);

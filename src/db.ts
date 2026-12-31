@@ -1,4 +1,5 @@
-import type { EntryRow, EntryView, Lang, Topic } from "./types";
+import type { EntryRow, EntryView, Lang, ReactedEntry, Reaction, Topic } from "./types";
+import { REACTIONS } from "./types";
 import { addDays, contestDate, DAY_MS, slotOf, slotStart, SLOT_MS, SLOTS } from "./time";
 import { newAgentKey, openToken, randomId, sha256, signToken, type TokenPayload } from "./crypto";
 
@@ -10,6 +11,7 @@ export const MAX_ENTRIES_PER_IP = 5;
 export const MAX_VOTES_PER_IP_PER_ENTRY = 5;
 /** Lower than invites, because each key can file an entry every day until it expires. */
 export const MAX_AGENT_KEYS_PER_IP = 3;
+export const MAX_TIPS_PER_IP = 3;
 const BOOKING_HORIZON_DAYS = 7;
 
 const ENTRY_COLS =
@@ -452,3 +454,70 @@ export async function reportEntry(
     .run();
   return { ok: true, hidden: (await getEntry(db, e.id))!.hidden_at !== null };
 }
+
+// ---------- reactions ----------
+
+/** Adds reaction counts to one league's day. */
+export async function withReactions(
+  db: D1Database,
+  entries: EntryView[],
+  o: { lang: Lang; date: string; voterHash: string },
+): Promise<ReactedEntry[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT r.entry_id, r.kind, COUNT(*) AS n, MAX(r.voter_hash = ?) AS mine
+         FROM derby_entries e JOIN derby_reactions r ON r.entry_id = e.id
+        WHERE e.contest_date = ? AND e.lang = ? GROUP BY r.entry_id, r.kind`,
+    )
+    .bind(o.voterHash, o.date, o.lang)
+    .all<{ entry_id: string; kind: Reaction; n: number; mine: number }>();
+  return entries.map((e) => {
+    const rows = results.filter((r) => r.entry_id === e.id);
+    const count = (kind: Reaction) => rows.find((r) => r.kind === kind)?.n ?? 0;
+    return {
+      ...e,
+      reactions: { brutal: count("brutal"), overruled: count("overruled"), too_far: count("too_far") },
+      my_reactions: REACTIONS.filter((kind) => rows.some((r) => r.kind === kind && r.mine)),
+    };
+  });
+}
+
+/**
+ * Turns one reaction on or off. Closes with the day, like voting: the hash is salted per day,
+ * so a later visit could neither recognize nor withdraw an earlier reaction.
+ */
+export async function toggleReaction(
+  db: D1Database,
+  o: { entryId: string; kind: Reaction; voterHash: string; now: number },
+): Promise<{ ok: true; active: boolean; count: number } | { ok: false; error: "not_found" | "voting_closed" }> {
+  const e = await getEntry(db, o.entryId);
+  if (!e || e.hidden_at !== null || e.publish_at > o.now) return { ok: false, error: "not_found" };
+  if (e.contest_date !== contestDate(o.now)) return { ok: false, error: "voting_closed" };
+  const removed = await db
+    .prepare("DELETE FROM derby_reactions WHERE entry_id = ? AND kind = ? AND voter_hash = ? RETURNING 1")
+    .bind(e.id, o.kind, o.voterHash)
+    .first();
+  if (!removed)
+    await db
+      .prepare("INSERT OR IGNORE INTO derby_reactions (entry_id, kind, voter_hash, created_at) VALUES (?, ?, ?, ?)")
+      .bind(e.id, o.kind, o.voterHash, o.now)
+      .run();
+  const total = await db
+    .prepare("SELECT COUNT(*) AS n FROM derby_reactions WHERE entry_id = ? AND kind = ?")
+    .bind(e.id, o.kind)
+    .first<{ n: number }>();
+  return { ok: true, active: !removed, count: total!.n };
+}
+
+// ---------- topic tips ----------
+
+/** Files a tip for the operators to review. False once this address has used up today's allowance. */
+export const createTip = async (db: D1Database, o: { lang: Lang; body: string; ipHash: string; now: number }) =>
+  !!(await db
+    .prepare(
+      `INSERT INTO derby_topic_tips (id, lang, body, ip_hash, status, created_at)
+       SELECT ?1, ?2, ?3, ?4, 'pending', ?5
+        WHERE (SELECT COUNT(*) FROM derby_topic_tips WHERE ip_hash = ?4) < ${MAX_TIPS_PER_IP} RETURNING id`,
+    )
+    .bind(randomId(), o.lang, o.body, o.ipHash, o.now)
+    .first());

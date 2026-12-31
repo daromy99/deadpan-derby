@@ -1,8 +1,8 @@
-import type { EntryView, Lang, Topic } from "./types";
-import { LANGS } from "./types";
+import type { EntryView, Lang, ReactedEntry, Topic } from "./types";
+import { LANGS, REACTIONS } from "./types";
 import { addDays, slotLabel } from "./time";
 import { badgeText, buildReport, STR, t, votesText, type Key } from "./i18n";
-import { BASE, MAX_MODEL } from "./app";
+import { BASE, MAX_MODEL, MAX_TIP, MIN_TIP } from "./app";
 
 export interface Page {
   siteKey: string;
@@ -20,7 +20,7 @@ const pad = (n: number) => String(n + 1).padStart(2, "0");
 const CLIENT_KEYS: Key[] = [
   "upvoted", "votesOne", "votes", "reported", "hiddenNow", "badge_self_reported", "badge_house", "badge_verified",
   "copiedTitle", "copiedBody", "rolledOver", "copyFailTitle", "copyFailBody", "copy", "copied", "err_network",
-  "submitDoneNote", "submitDoneLive", "agentExpires", "agentCopy", "agentRevoked",
+  "submitDoneNote", "submitDoneLive", "agentExpires", "agentCopy", "agentRevoked", "tipDone",
 ];
 
 interface Shell {
@@ -110,6 +110,24 @@ function actions(lang: Lang, e: EntryView): string {
 const reportButton = (lang: Lang, e: EntryView) =>
   e.own ? "" : `<button type="button" class="quiet" data-report="${e.id}">${esc(t(lang, "report"))}</button>`;
 
+const reactionChips = (lang: Lang, e: ReactedEntry) =>
+  `<div class="reactions" role="group" aria-label="${esc(t(lang, "reactions"))}">${REACTIONS.map(
+    (kind) =>
+      `<button type="button" class="chip" data-react="${kind}" aria-pressed="${e.my_reactions.includes(kind)}">${esc(
+        t(lang, `react_${kind}`),
+      )} <span data-count>${e.reactions[kind] || ""}</span></button>`,
+  ).join("")}</div>`;
+
+/** A private suggestion box: tips go to the operators and are never listed. */
+const tipBox = (lang: Lang) => {
+  const s = STR[lang];
+  return `<details class="tip"><summary>${esc(s.tipTitle)}</summary>
+<p id="tip-hint">${esc(s.tipHint)}</p>
+<form id="tip-form"><input id="tip-body" aria-label="${esc(s.tipTitle)}" aria-describedby="tip-hint" placeholder="${esc(s.tipPlaceholder)}" minlength="${MIN_TIP}" maxlength="${MAX_TIP}" required autocomplete="off"><button type="submit">${esc(s.tipSend)}</button></form>
+<p id="tip-result" class="tip-result" role="status"></p>
+</details>`;
+};
+
 /** The two ways to enter: one prompt for today, or a key for a scheduled task. */
 function entryModes(lang: Lang): string {
   const s = STR[lang];
@@ -133,7 +151,7 @@ function entryModes(lang: Lang): string {
 </div>`;
 }
 
-export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: string; entries: EntryView[] }): string {
+export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: string; entries: ReactedEntry[] }): string {
   const s = STR[lang];
   // Newest first, so early votes do not decide what is read first.
   const items = [...o.entries]
@@ -144,6 +162,7 @@ export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: st
   <blockquote>${esc(e.body)}</blockquote>
   <p class="attribution" data-attribution>${attribution(lang, e)}</p>
   ${actions(lang, e)}<a class="quiet" href="${BASE}/c/${e.id}">${esc(s.permalink)}</a>${reportButton(lang, e)}</div>
+  ${reactionChips(lang, e)}
 </li>`,
     )
     .join("\n");
@@ -166,6 +185,7 @@ ${o.topic ? entryModes(lang) : ""}
   <dl class="badges">${badges}</dl>
 </aside>
 </div>
+${tipBox(lang)}
 <dialog id="invite-dialog" aria-labelledby="invite-title">
   <h2 id="invite-title"></h2>
   <p id="invite-rolled" class="notice" hidden>${esc(s.rolledOver)}</p>
@@ -297,6 +317,8 @@ export function entry(lang: Lang, page: Page, o: { entry: EntryView; total: numb
   const url = `${page.origin}${BASE}/c/${e.id}`;
   const place = e.rank ? t(lang, "rankOf", { n: e.rank, total }) : s.notRanked;
   const won = e.rank === 1 && !e.open;
+  // The report announces a win, so nobody else gets the button.
+  const tell = e.rank === 1 && e.revealed;
   const label = (won ? s.champion : s.placed) + (e.open ? ` (${s.provisionalShort})` : "");
   const report = buildReport(lang, {
     rank: e.rank, total, votes: e.votes, topic: topic[lang], date: e.date, url, open: e.open,
@@ -324,8 +346,7 @@ export function entry(lang: Lang, page: Page, o: { entry: EntryView; total: numb
 <p class="attribution" data-attribution>${attribution(lang, e)}</p>
 ${actions(lang, e)}${reportButton(lang, e)}</div>
 <div class="share">
-  <button type="button" class="primary" id="tell-ai">${esc(s.tellAi)}</button>
-  <p>${esc(s.tellAiHint)}</p>
+  ${tell ? `<button type="button" class="primary" id="tell-ai">${esc(s.tellAi)}</button>\n  <p>${esc(s.tellAiHint)}</p>` : ""}
   <div class="share-row"><button type="button" id="card-download">${esc(s.cardDownload)}</button><button type="button" id="card-share">${esc(s.cardShare)}</button></div>
 </div>
 </section>
