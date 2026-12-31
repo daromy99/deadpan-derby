@@ -20,7 +20,7 @@ export const BODY: Record<Lang, string> = {
 export async function resetDb() {
   await applyD1Migrations(env.DB, env.MIGRATIONS);
   await env.DB.batch(
-    ["derby_agent_keys", "derby_votes", "derby_reports", "derby_invite_tokens", "derby_entries", "derby_daily_topic", "derby_topics", "derby_settings"].map((t) =>
+    ["derby_reactions", "derby_topic_tips", "derby_agent_keys", "derby_votes", "derby_reports", "derby_invite_tokens", "derby_entries", "derby_daily_topic", "derby_topics", "derby_settings"].map((t) =>
       env.DB.prepare(`DELETE FROM ${t}`),
     ),
   );

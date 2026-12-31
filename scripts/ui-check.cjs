@@ -95,6 +95,9 @@ async function main() {
         ].map(([n, a, q = ""]) => [n, `${a}?lang=${lang}${q}`])) {
           await page.goto(BASE + p);
           await noOverflow(page, `${name} ${lang} ${width}`);
+          const rows = await page.$$eval(".reactions", (all) =>
+            all.map((g) => [new Set([...g.children].map((c) => c.offsetTop)).size, g.scrollWidth <= g.clientWidth]));
+          assert(rows.every(([lines, fits]) => lines === 1 && fits), `${name} ${lang} ${width}: reactions wrap`);
           if (lang !== "ja" || name === "today") await shot(page, `${name}-${lang}-${width}`);
           if (name === "daily-final" && lang !== "ja")
             champion[lang] = new URL(await page.getAttribute(".first a", "href"), BASE).href;
@@ -121,44 +124,52 @@ async function main() {
       }
     }
 
-    // Daily key: issue → copy → close → revoke. One key per league, since an address gets three a day.
+    // Automatic entry: one press copies the finished prompt, a second press reuses the key, and the pasted text cancels it.
     for (const lang of ["en", "ko", "ja"]) {
       const page = await open(375);
       await page.goto(`${BASE}?lang=${lang}`);
       assert(await page.isVisible("#invite"), "one-time entry is the default tab");
       await page.click("#tab-daily");
       assert(!(await page.isVisible("#invite")));
+      const visible = await page.innerText("body");
+      assert.doesNotMatch(visible, /\bkey\b|API|Turnstile|(^|\s)키([를가는 ]|$)|キー/im, `${lang}: developer terms on the page`);
       const both = async (name) => {
         for (const width of [375, 1280]) {
           await page.setViewportSize({ width, height: width < 500 ? 812 : 900 });
           await noOverflow(page, `${name} ${lang} ${width}`);
-          const dialog = await page.evaluate(() => {
-            const d = document.getElementById("agent-dialog");
-            return [d.scrollWidth, d.clientWidth];
-          });
-          assert(dialog[0] <= dialog[1], `${name} ${lang} ${width}: dialog overflows`);
           await shot(page, `${name}-${lang}-${width}`);
         }
         await page.setViewportSize({ width: 375, height: 812 });
       };
+      const enter = async () => {
+        await page.evaluate(() => navigator.clipboard.writeText(""));
+        await page.click("#agent-enter");
+        await page.waitForSelector("#agent-done:not(:empty)");
+        return clip(page);
+      };
+      const prompt = await enter();
+      const key = /Bearer (dd_[\w-]{43})/.exec(prompt)[1];
+      assert.match(prompt, new RegExp(`/api/today\\?league=${lang}`));
+      assert(!(await page.isVisible("#agent-dialog")));
+      assert(!(await page.content()).includes(key), "the key is not shown");
       await both("daily-tab");
-      await page.selectOption("#agent-days", "7");
-      await page.click("#agent-form [type=submit]");
+      assert.equal(await enter(), prompt);
+      // Without clipboard access the prompt is offered for manual copying.
+      await page.evaluate(() => {
+        navigator.clipboard.write = navigator.clipboard.writeText = () => Promise.reject(new Error("blocked"));
+      });
+      await page.click("#agent-enter");
       await page.waitForSelector("#agent-dialog[open]");
-      await both("daily-key");
-      const key = await page.innerText("#agent-key");
-      assert.match(key, /^dd_[\w-]{43}$/);
-      await page.click("#agent-copy");
-      await page.waitForFunction((k) => navigator.clipboard.readText().then((x) => x.includes(`Bearer ${k}`)), key);
-      assert.match(await clip(page), new RegExp(`/api/today\\?league=${lang}`));
+      assert.equal(await page.inputValue("#agent-prompt"), prompt);
+      await noOverflow(page, "manual copy");
       await page.click("#agent-close");
-      // The key is gone once the dialog has closed.
-      await page.waitForFunction((k) => !document.documentElement.outerHTML.includes(k) &&
-        !document.getElementById("agent-prompt").value.includes(k), key);
-      await page.click("#daily-key summary");
-      await page.fill("#revoke-key", key);
-      await noOverflow(page, `revoke ${lang}`);
-      await page.click("#revoke-form [type=submit]");
+      await page.click("#agent-stop");
+      await page.fill("#stop-text", "nothing here");
+      await page.click("#stop-form [type=submit]");
+      await page.waitForSelector("#stop-error:not(:empty)");
+      await both("daily-stop");
+      await page.fill("#stop-text", prompt);
+      await page.click("#stop-form [type=submit]");
       await page.waitForSelector("#status.show");
       const refused = await page.request.post(`${BASE}/api/agent-entries`, { headers: { authorization: `Bearer ${key}` }, data: {} });
       assert.equal((await refused.json()).error, "key_revoked");
@@ -196,8 +207,50 @@ async function main() {
     assert.match(await first.locator(".votes").innerText(), /^1/);
     await shot(page, "voted-ko-375");
 
+    // Only a first place gets the "tell my AI" button.
+    const entryUrl = (id) => `${BASE}/c/${id}`;
+    const voted = await first.getAttribute("data-entry");
+    await page.goto(entryUrl(voted));
+    assert(await page.isVisible("#tell-ai"));
+    const { entries: finished } = await (await page.request.get(`${BASE}/api/daily?lang=ko&date=${kst(-1)}`)).json();
+    await page.goto(entryUrl(finished.find((e) => e.votes === 0).id));
+    assert.equal(await page.locator("#tell-ai").count(), 0);
+    await page.click("#card-share");
+    await page.waitForSelector("#status.show");
+    await shot(page, "result-unranked-ko-375");
+
+    // Reactions toggle and survive a reload; a tip is acknowledged and never listed.
+    for (const lang of ["ko", "en"]) {
+      const page = await open(375);
+      await page.goto(`${BASE}?lang=${lang}`);
+      const chips = page.locator(".entry").first().locator("[data-react]");
+      if (await chips.count()) {
+        const pressed = (i, on) => page.waitForFunction(([i, on]) =>
+          document.querySelectorAll("[data-react]")[i].getAttribute("aria-pressed") === on, [i, String(on)]);
+        await chips.nth(0).click();
+        await chips.nth(1).click();
+        await pressed(0, true);
+        await pressed(1, true);
+        await chips.nth(1).click();
+        await pressed(1, false);
+        await page.reload();
+        assert.deepEqual(await chips.evaluateAll((all) => all.map((c) => c.getAttribute("aria-pressed"))), ["true", "false", "false"]);
+        assert.match(await chips.nth(0).innerText(), /1$/);
+      }
+      await page.click(".tip summary");
+      const tip = lang === "ko" ? "팀장님이 제 푸딩을 드시고 공용인 줄 알았다고 하셨습니다." : "My manager ate my pudding and called it shared property.";
+      await page.fill("#tip-body", tip);
+      await page.click("#tip-form [type=submit]");
+      await page.waitForSelector("#tip-result:not(:empty)");
+      await noOverflow(page, `tip ${lang}`);
+      await page.screenshot({ path: path.join(shots, `reactions-tip-${lang}-375.png`), fullPage: true });
+      await page.reload();
+      assert(!(await page.content()).includes(tip));
+      await page.context().close();
+    }
+
     assert.deepEqual(errors, []);
-    console.log("UI check passed: leagues, 375/1280 overflow, invite, daily key, submit, vote, card, report.");
+    console.log("UI check passed: leagues, 375/1280 overflow, invite, daily key, submit, vote, card, report, reactions, tip.");
   } finally {
     await browser.close();
     process.kill(-server.pid);

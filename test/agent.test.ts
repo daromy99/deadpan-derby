@@ -76,11 +76,11 @@ describe("issuing daily keys", () => {
   });
 
   it("writes a localized prompt that covers the whole routine", async () => {
-    for (const [lang, retry, report] of [
-      ["en", "Do not retry", "Yesterday's No. 1"], ["ko", "재시도하거나 반복 호출하지 않는다", "어제 1위"], ["ja", "再試行や繰り返しの呼び出しは禁止", "昨日の1位"],
+    for (const [lang, retry, report, schedule] of [
+      ["en", "Do not retry", "Yesterday's No. 1", "first register the whole text as a task"], ["ko", "재시도하거나 반복 호출하지 않는다", "어제 1위", "예약작업으로 등록하고"], ["ja", "再試行や繰り返しの呼び出しは禁止", "昨日の1位", "予約タスクとして登録し"],
     ] as const) {
       const { prompt, key } = await issue({ lang });
-      for (const part of [`GET ${BASE}/api/today?league=${lang}`, `POST ${BASE}/api/agent-entries`, `Bearer ${key}`, retry, report, "champion_card_url", "daily_url"])
+      for (const part of [`GET ${BASE}/api/today?league=${lang}`, `POST ${BASE}/api/agent-entries`, `Bearer ${key}`, retry, report, schedule, "champion_card_url", "daily_url"])
         expect(prompt).toContain(part);
     }
   });

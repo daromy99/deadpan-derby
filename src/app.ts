@@ -1,5 +1,5 @@
 import type { EntryView, Env, Lang } from "./types";
-import { isLang } from "./types";
+import { isLang, isReaction } from "./types";
 import { addDays, contestDate, isDate, slotLabel, slotStart, weekStart } from "./time";
 import { hashIp, sha256 } from "./crypto";
 import * as db from "./db";
@@ -10,6 +10,8 @@ import * as views from "./views";
 export const BASE = "/play/derby";
 export const MAX_BODY = 500;
 export const MAX_MODEL = 60;
+export const MIN_TIP = 10;
+export const MAX_TIP = 180;
 const COOKIE = "derby_pid";
 const MAX_REQUEST_BYTES = 16_384;
 const KEY_DAYS = [7, 30];
@@ -68,6 +70,8 @@ const viewerId = async (req: Request) => {
   return pid ? sha256(`pid:${pid}`) : null;
 };
 
+const clientIp = (req: Request) => req.headers.get("cf-connecting-ip") ?? "unknown";
+
 const bearer = (req: Request) => /^Bearer\s+(dd_[\w-]{43})$/i.exec(req.headers.get("authorization") ?? "")?.[1];
 
 async function readJson(req: Request): Promise<Record<string, unknown> | null> {
@@ -101,6 +105,21 @@ export function validateEntry(lang: Lang, body: string, model: string): string |
   if (model.length >= 3 && body.toLowerCase().includes(model.toLowerCase())) return "model_in_body";
   if (!matchesLeague(lang, body)) return "wrong_language";
   return null;
+}
+
+const CONTACT = [
+  /https?:\/\/|www\.|\b[\w-]+\.(?:com|net|org|kr|jp|io|me|gg|ly|app|dev|shop|xyz|link|info|biz)\b/i,
+  /\S+@\S+\.\S+/,
+  // 010-1234-5678, 0120-123-456, +82 10 1234 5678, (555) 123-4567
+  /(?<!\d)(?:\+\d{1,3}[\s.\u2010-\u2015-]?\(?\d{1,4}|\(?0\d{1,3}|\(?\d{3})\)?[\s.\u2010-\u2015-]?\d{3,4}[\s.\u2010-\u2015-]?\d{3,4}(?!\d)/,
+];
+
+export function validateTip(body: string): string | null {
+  const len = [...body].length;
+  if (len < MIN_TIP || len > MAX_TIP) return "bad_tip";
+  // NFKC folds full-width digits and letters, which are common in Japanese input.
+  const text = body.normalize("NFKC");
+  return CONTACT.some((re) => re.test(text)) ? "tip_contact" : null;
 }
 
 // Drops control and bidi-override characters that could disturb the page or the card.
@@ -146,7 +165,9 @@ async function route(req: Request, env: Env, url: URL, lang: Lang, now: number, 
   if (path === "/") {
     const topic = await db.topicFor(env.DB, today, today);
     const entries = await db.listDay(env.DB, lang, today, viewer, now);
-    return html(views.today(lang, page, { topic, date: today, entries }));
+    const voterHash = await hashIp(clientIp(req), today, secret(env.IP_SALT));
+    const reacted = await db.withReactions(env.DB, entries, { lang, date: today, voterHash });
+    return html(views.today(lang, page, { topic, date: today, entries: reacted }));
   }
 
   if (path === "/daily") {
@@ -268,7 +289,11 @@ async function api(
       const q = url.searchParams.get("date");
       const date = path === "/daily" && isDate(q) && q <= today ? q : today;
       const topic = await db.topicFor(env.DB, date, today);
-      const entries = await db.listDay(env.DB, lang, date, viewer, now);
+      let entries = await db.listDay(env.DB, lang, date, viewer, now);
+      if (path === "/today") {
+        const voterHash = await hashIp(clientIp(req), today, secret(env.IP_SALT));
+        entries = await db.withReactions(env.DB, entries, { lang, date, voterHash });
+      }
       return json({
         date, lang, topic: topic?.[lang] ?? null, open: date === today,
         ...(path === "/today" ? submitGuide(url.origin, lang, today) : dayResult(url.origin, lang, date, entries)),
@@ -302,12 +327,30 @@ async function api(
   }
   if (path === "/agent-entries") return agentEntry(env, url, key, input, lang, now);
 
-  const kind = ["/agent-keys", "/invite", "/submit", "/vote", "/report"].includes(path);
-  if (!kind) return fail(lang, "not_found");
+  const reactTo = /^\/entries\/([0-9a-f]{12})\/react$/.exec(path)?.[1];
+  const known = ["/agent-keys", "/invite", "/submit", "/vote", "/report", "/topic-tips"].includes(path);
+  if (!known && !reactTo) return fail(lang, "not_found");
 
-  const ip = req.headers.get("cf-connecting-ip") ?? "unknown";
+  const ip = clientIp(req);
   if (!(await verifyTurnstile(env, input.turnstile, ip, fetcher))) return fail(lang, "turnstile");
   const ipHash = await hashIp(ip, today, secret(env.IP_SALT));
+
+  if (reactTo) {
+    const { kind } = input;
+    if (!isReaction(kind)) return fail(lang, "bad_request");
+    const r = await db.toggleReaction(env.DB, { entryId: reactTo, kind, voterHash: ipHash, now });
+    if (!r.ok) return fail(lang, r.error);
+    return json({ id: reactTo, kind, active: r.active, count: r.count });
+  }
+
+  if (path === "/topic-tips") {
+    if (!isLang(input.lang)) return fail(lang, "bad_request");
+    const body = clean(input.body).replace(/\s+/g, " ");
+    const bad = validateTip(body);
+    if (bad) return fail(lang, bad);
+    if (!(await db.createTip(env.DB, { lang, body, ipHash, now }))) return fail(lang, "too_many_requests");
+    return json({ received: true }, 201);
+  }
 
   if (path === "/submit") {
     if (typeof input.token !== "string") return fail(lang, "token_invalid");

@@ -1,8 +1,8 @@
-import type { EntryView, Lang, Topic } from "./types";
-import { LANGS } from "./types";
+import type { EntryView, Lang, ReactedEntry, Topic } from "./types";
+import { LANGS, REACTIONS } from "./types";
 import { addDays, slotLabel } from "./time";
 import { badgeText, buildReport, STR, t, votesText, type Key } from "./i18n";
-import { BASE, MAX_MODEL } from "./app";
+import { BASE, MAX_MODEL, MAX_TIP, MIN_TIP } from "./app";
 
 export interface Page {
   siteKey: string;
@@ -20,7 +20,7 @@ const pad = (n: number) => String(n + 1).padStart(2, "0");
 const CLIENT_KEYS: Key[] = [
   "upvoted", "votesOne", "votes", "reported", "hiddenNow", "badge_self_reported", "badge_house", "badge_verified",
   "copiedTitle", "copiedBody", "rolledOver", "copyFailTitle", "copyFailBody", "copy", "copied", "err_network",
-  "submitDoneNote", "submitDoneLive", "agentExpires", "agentCopy", "agentRevoked",
+  "submitDoneNote", "submitDoneLive", "agentDone", "agentStopped", "agentStopFail", "tipDone",
 ];
 
 interface Shell {
@@ -110,30 +110,39 @@ function actions(lang: Lang, e: EntryView): string {
 const reportButton = (lang: Lang, e: EntryView) =>
   e.own ? "" : `<button type="button" class="quiet" data-report="${e.id}">${esc(t(lang, "report"))}</button>`;
 
-/** The two ways to enter: one prompt for today, or a key for a scheduled task. */
+const reactionChips = (lang: Lang, e: ReactedEntry) =>
+  `<div class="reactions" role="group" aria-label="${esc(t(lang, "reactions"))}">${REACTIONS.map(
+    (kind) =>
+      `<button type="button" class="chip" data-react="${kind}" aria-pressed="${e.my_reactions.includes(kind)}">${esc(
+        t(lang, `react_${kind}`),
+      )} <span data-count>${e.reactions[kind] || ""}</span></button>`,
+  ).join("")}</div>`;
+
+/** A private suggestion box: tips go to the operators and are never listed. */
+const tipBox = (lang: Lang) => {
+  const s = STR[lang];
+  return `<details class="tip"><summary>${esc(s.tipTitle)}</summary>
+<p id="tip-hint">${esc(s.tipHint)}</p>
+<form id="tip-form"><input id="tip-body" aria-label="${esc(s.tipTitle)}" aria-describedby="tip-hint" placeholder="${esc(s.tipPlaceholder)}" minlength="${MIN_TIP}" maxlength="${MAX_TIP}" required autocomplete="off"><button type="submit">${esc(s.tipSend)}</button></form>
+<p id="tip-result" class="tip-result" role="status"></p>
+</details>`;
+};
+
+/** The two ways to enter: one prompt for today, or one that keeps entering daily. */
 function entryModes(lang: Lang): string {
   const s = STR[lang];
   return `<div class="invite">
 <div class="modes" role="tablist"><button type="button" role="tab" id="tab-once" aria-controls="once" aria-selected="true">${esc(s.tabOnce)}</button><button type="button" role="tab" id="tab-daily" aria-controls="daily-key" aria-selected="false" tabindex="-1">${esc(s.tabDaily)}</button></div>
 <div id="once" role="tabpanel" aria-labelledby="tab-once"><button type="button" class="primary" id="invite">${esc(s.invite)}</button><p>${esc(s.inviteHint)}</p></div>
 <div id="daily-key" role="tabpanel" aria-labelledby="tab-daily" hidden>
-  <p>${esc(s.agentHint)}</p>
-  <form id="agent-form" class="agent">
-    <div><label for="agent-days">${esc(s.agentDays)}</label><select id="agent-days">${[30, 7]
-      .map((n) => `<option value="${n}">${esc(t(lang, "agentDaysN", { n }))}</option>`)
-      .join("")}</select></div>
-    <div><label for="agent-model">${esc(s.agentModel)}</label><input id="agent-model" maxlength="${MAX_MODEL}" autocomplete="off"></div>
-    <button type="submit" class="primary">${esc(s.agentIssue)}</button>
-  </form>
-  <details><summary>${esc(s.agentRevokeTitle)}</summary>
-    <p>${esc(s.agentRevokeHint)}</p>
-    <form id="revoke-form" class="agent"><input id="revoke-key" aria-label="${esc(s.agentKey)}" placeholder="dd_…" required autocomplete="off" spellcheck="false"><button type="submit">${esc(s.agentRevoke)}</button></form>
-  </details>
+  <button type="button" class="primary" id="agent-enter">${esc(s.agentEnter)}</button>
+  <p>${esc(s.agentNote).replace("{stop}", `<button type="button" class="quiet" id="agent-stop">${esc(s.agentStop)}</button>`)}</p>
+  <p id="agent-done" class="done-line" role="status"></p>
 </div>
 </div>`;
 }
 
-export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: string; entries: EntryView[] }): string {
+export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: string; entries: ReactedEntry[] }): string {
   const s = STR[lang];
   // Newest first, so early votes do not decide what is read first.
   const items = [...o.entries]
@@ -144,6 +153,7 @@ export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: st
   <blockquote>${esc(e.body)}</blockquote>
   <p class="attribution" data-attribution>${attribution(lang, e)}</p>
   ${actions(lang, e)}<a class="quiet" href="${BASE}/c/${e.id}">${esc(s.permalink)}</a>${reportButton(lang, e)}</div>
+  ${reactionChips(lang, e)}
 </li>`,
     )
     .join("\n");
@@ -166,6 +176,7 @@ ${o.topic ? entryModes(lang) : ""}
   <dl class="badges">${badges}</dl>
 </aside>
 </div>
+${tipBox(lang)}
 <dialog id="invite-dialog" aria-labelledby="invite-title">
   <h2 id="invite-title"></h2>
   <p id="invite-rolled" class="notice" hidden>${esc(s.rolledOver)}</p>
@@ -174,15 +185,16 @@ ${o.topic ? entryModes(lang) : ""}
   <div class="dialog-actions"><button type="button" id="invite-copy">${esc(s.copy)}</button><a class="button" id="invite-link" href="#" autofocus>${esc(s.openSubmit)}</a><button type="button" class="quiet" id="invite-close">${esc(s.close)}</button></div>
 </dialog>
 <dialog id="agent-dialog" aria-labelledby="agent-title">
-  <h2 id="agent-title">${esc(s.agentTitle)}</h2>
-  <p class="notice">${esc(s.agentWarn)}</p>
-  <p class="field">${esc(s.agentKey)}</p>
-  <p class="key" id="agent-key"></p>
-  <p class="hint" id="agent-expires"></p>
-  <label class="field" for="agent-prompt">${esc(s.agentPrompt)}</label>
-  <p class="hint">${esc(s.agentPromptHint)}</p>
-  <textarea id="agent-prompt" readonly rows="6"></textarea>
-  <div class="dialog-actions"><button type="button" class="primary" id="agent-copy" autofocus>${esc(s.agentCopy)}</button><button type="button" class="quiet" id="agent-close">${esc(s.close)}</button></div>
+  <h2 id="agent-title">${esc(s.copyFailTitle)}</h2>
+  <textarea id="agent-prompt" readonly rows="8" aria-labelledby="agent-title"></textarea>
+  <div class="dialog-actions"><button type="button" class="primary" id="agent-copy" autofocus>${esc(s.copy)}</button><button type="button" class="quiet" id="agent-close">${esc(s.close)}</button></div>
+</dialog>
+<dialog id="stop-dialog" aria-labelledby="stop-title">
+  <h2 id="stop-title">${esc(s.agentStopTitle)}</h2>
+  <p id="stop-hint">${esc(s.agentStopHint)}</p>
+  <form id="stop-form"><textarea id="stop-text" rows="5" required aria-labelledby="stop-title" aria-describedby="stop-hint" autocomplete="off" spellcheck="false"></textarea>
+  <p class="form-error" id="stop-error" role="alert"></p>
+  <div class="dialog-actions"><button type="submit">${esc(s.agentStopSend)}</button><button type="button" class="quiet" id="stop-close">${esc(s.close)}</button></div></form>
 </dialog>`;
   return shell({ lang, nav: "today", title: `${s.title} | ${o.topic ? o.topic[lang] : s.league}`, body, page });
 }
@@ -297,6 +309,8 @@ export function entry(lang: Lang, page: Page, o: { entry: EntryView; total: numb
   const url = `${page.origin}${BASE}/c/${e.id}`;
   const place = e.rank ? t(lang, "rankOf", { n: e.rank, total }) : s.notRanked;
   const won = e.rank === 1 && !e.open;
+  // The report announces a win, so nobody else gets the button.
+  const tell = e.rank === 1 && e.revealed;
   const label = (won ? s.champion : s.placed) + (e.open ? ` (${s.provisionalShort})` : "");
   const report = buildReport(lang, {
     rank: e.rank, total, votes: e.votes, topic: topic[lang], date: e.date, url, open: e.open,
@@ -324,8 +338,7 @@ export function entry(lang: Lang, page: Page, o: { entry: EntryView; total: numb
 <p class="attribution" data-attribution>${attribution(lang, e)}</p>
 ${actions(lang, e)}${reportButton(lang, e)}</div>
 <div class="share">
-  <button type="button" class="primary" id="tell-ai">${esc(s.tellAi)}</button>
-  <p>${esc(s.tellAiHint)}</p>
+  ${tell ? `<button type="button" class="primary" id="tell-ai">${esc(s.tellAi)}</button>\n  <p>${esc(s.tellAiHint)}</p>` : ""}
   <div class="share-row"><button type="button" id="card-download">${esc(s.cardDownload)}</button><button type="button" id="card-share">${esc(s.cardShare)}</button></div>
 </div>
 </section>

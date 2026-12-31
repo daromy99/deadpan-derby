@@ -15,8 +15,13 @@ function say(text) {
 // One invisible widget; every action asks it for a fresh single-use token.
 let widget = null;
 let settle = null;
-async function humanToken() {
+let queue = Promise.resolve();
+// The widget handles one request at a time, so quick clicks (reactions) wait their turn.
+function humanToken() {
   if (!D.siteKey) return undefined;
+  return (queue = queue.catch(() => {}).then(freshToken));
+}
+async function freshToken() {
   for (let i = 0; !window.turnstile && i < 50; i++) await new Promise((r) => setTimeout(r, 100));
   if (!window.turnstile) throw new Error(D.s.err_network);
   return new Promise((resolve, reject) => {
@@ -76,6 +81,20 @@ async function copyLater(promise) {
   }
 }
 
+// Runs a form submission with its button disabled.
+const busy = (form, work) => form.addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const btn = form.querySelector("[type=submit]");
+  btn.disabled = true;
+  try {
+    await work();
+  } catch (e) {
+    say(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 // ---------- league tabs ----------
 for (const a of document.querySelectorAll("[data-lang]")) {
   a.addEventListener("click", () => {
@@ -115,6 +134,32 @@ document.addEventListener("click", async (ev) => {
     say(e.message);
   }
 });
+
+// ---------- reactions ----------
+document.addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("[data-react]");
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    const r = await post(`entries/${btn.closest("[data-entry]").dataset.entry}/react`, { kind: btn.dataset.react });
+    btn.setAttribute("aria-pressed", r.active);
+    btn.querySelector("[data-count]").textContent = r.count || "";
+  } catch (e) {
+    say(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// ---------- topic tips ----------
+if ($("tip-form")) {
+  busy($("tip-form"), async () => {
+    $("tip-result").textContent = "";
+    await post("topic-tips", { body: $("tip-body").value });
+    $("tip-body").value = "";
+    $("tip-result").textContent = D.s.tipDone;
+  });
+}
 
 // ---------- invite ----------
 if ($("invite")) {
@@ -169,42 +214,56 @@ if ($("daily-key")) {
   if (location.hash === "#daily-key") pick(tabs[1]);
 
   const dlg = $("agent-dialog");
-  const busy = (form, work) => form.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const btn = form.querySelector("[type=submit]");
-    btn.disabled = true;
+  const done = () => { $("agent-done").textContent = D.s.agentDone; };
+  // Pressing again copies the same prompt: an address gets only three keys a day.
+  let made = null;
+  $("agent-enter").addEventListener("click", async () => {
+    $("agent-enter").disabled = true;
+    $("agent-done").textContent = "";
     try {
-      await work();
+      const issued = made ? Promise.resolve(made) : post("agent-keys", { days: 7 });
+      const copied = await copyLater(issued.then((r) => r.prompt));
+      made = await issued;
+      if (copied) return done();
+      $("agent-prompt").value = made.prompt;
+      dlg.showModal();
+      $("agent-prompt").scrollTop = 0;
     } catch (e) {
       say(e.message);
     } finally {
-      btn.disabled = false;
+      $("agent-enter").disabled = false;
     }
   });
-  busy($("agent-form"), async () => {
-    const r = await post("agent-keys", { days: Number($("agent-days").value), model: $("agent-model").value });
-    const kst = new Date(Date.parse(r.expires_at) + 9 * 3600e3).toISOString();
-    $("agent-key").textContent = r.key;
-    $("agent-expires").textContent = fmt(D.s.agentExpires, { date: `${kst.slice(0, 10)} ${kst.slice(11, 16)}` });
-    $("agent-prompt").value = r.prompt;
-    $("agent-copy").textContent = D.s.agentCopy;
-    dlg.showModal();
-    dlg.scrollTop = 0;
-  });
   $("agent-copy").addEventListener("click", async () => {
-    if (await copyText($("agent-prompt").value)) $("agent-copy").textContent = D.s.copied;
-    else $("agent-prompt").select();
+    if (!(await copyText($("agent-prompt").value))) return $("agent-prompt").select();
+    dlg.close();
+    done();
   });
   $("agent-close").addEventListener("click", () => dlg.close());
-  // The key exists nowhere else on the page, so closing really is the last look at it.
-  dlg.addEventListener("close", () => {
-    $("agent-key").textContent = "";
-    $("agent-prompt").value = "";
+
+  const stop = $("stop-dialog");
+  $("agent-stop").addEventListener("click", () => {
+    $("stop-error").textContent = "";
+    stop.showModal();
   });
-  busy($("revoke-form"), async () => {
-    await post("agent-keys/revoke", { key: $("revoke-key").value }, false);
-    $("revoke-key").value = "";
-    say(D.s.agentRevoked);
+  $("stop-close").addEventListener("click", () => stop.close());
+  busy($("stop-form"), async () => {
+    $("stop-error").textContent = "";
+    // Accepts the whole pasted prompt and finds the key inside it.
+    const key = /dd_[\w-]{43}/.exec($("stop-text").value)?.[0];
+    try {
+      if (!key) throw new Error(D.s.agentStopFail);
+      await post("agent-keys/revoke", { key }, false);
+    } catch (e) {
+      // Shown here because the dialog covers the status line.
+      $("stop-error").textContent = e.code === "key_invalid" ? D.s.agentStopFail : e.message;
+      return;
+    }
+    if (made?.key === key) made = null;
+    $("stop-text").value = "";
+    $("agent-done").textContent = "";
+    stop.close();
+    say(D.s.agentStopped);
   });
 }
 
@@ -266,7 +325,7 @@ if (D.card) {
     else window.prompt(D.s.copy, text);
   });
   copier("card-share", D.url);
-  copier("tell-ai", D.report);
+  if ($("tell-ai")) copier("tell-ai", D.report);
 }
 
 // Breaks text into at most maxLines lines. Japanese wraps by character, the others by word.

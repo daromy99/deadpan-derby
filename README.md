@@ -22,17 +22,18 @@ npm run dev            # http://localhost:8787/play/derby
 
 ## D1 공유 (`erase-1s`)
 
-Workers Free 플랜은 계정당 D1 데이터베이스가 10개까지인데 계정의 10개가 모두 쓰이고 있어서, 이 대회는 로봇청소기 구조대(`/play/robovac`, D1 `erase-1s`)의 데이터베이스를 함께 씁니다. 기존 표는 그대로 두고 이 대회의 표·인덱스·트리거에만 `derby_` 접두사를 붙였습니다: `derby_settings`, `derby_topics`, `derby_daily_topic`, `derby_entries`, `derby_invite_tokens`, `derby_votes`, `derby_reports`, `derby_agent_keys`.
+Workers Free 플랜은 계정당 D1 데이터베이스가 10개까지인데 계정의 10개가 모두 쓰이고 있어서, 이 대회는 로봇청소기 구조대(`/play/robovac`, D1 `erase-1s`)의 데이터베이스를 함께 씁니다. 기존 표는 그대로 두고 이 대회의 표·인덱스·트리거에만 `derby_` 접두사를 붙였습니다: `derby_settings`, `derby_topics`, `derby_daily_topic`, `derby_entries`, `derby_invite_tokens`, `derby_votes`, `derby_reports`, `derby_agent_keys`, `derby_reactions`, `derby_topic_tips`.
 
 `erase-1s`의 `d1_migrations`에는 그 게임의 마이그레이션 기록이 들어 있어 이 데이터베이스에 `wrangler d1 migrations apply`를 쓰면 안 됩니다. 원격 스키마와 시드는 파일을 직접 실행합니다.
 
 ```sh
 npx wrangler d1 execute erase-1s --remote --file migrations/0001_init.sql
 npx wrangler d1 execute erase-1s --remote --file migrations/0002_agent_keys.sql
+npx wrangler d1 execute erase-1s --remote --file migrations/0003_reactions_and_tips.sql
 npx wrangler d1 execute erase-1s --remote --file scripts/seed.sql
 ```
 
-스키마를 바꿀 때도 새 `migrations/000N_*.sql` 파일을 같은 방식으로 한 번만 실행합니다. **`0002_agent_keys.sql`은 아직 원격에 적용하지 않았습니다.** 매일 자동 참여를 배포하기 전에 먼저 실행해야 합니다. 로컬 개발(`npm run db:migrate`, `npm run db:seed`, 테스트)은 로컬 D1을 따로 쓰므로 `migrations/`를 그대로 씁니다.
+스키마를 바꿀 때도 새 `migrations/000N_*.sql` 파일을 같은 방식으로 한 번만 실행합니다. **`0002_agent_keys.sql`은 아직 원격에 적용하지 않았습니다.** 매일 자동 참여를 배포하기 전에 먼저 실행해야 합니다. **`0003_reactions_and_tips.sql`도 아직 적용하지 않았습니다.** 오늘 화면과 `GET /today`가 이 표를 읽으므로, 코드보다 먼저 적용하지 않으면 두 곳이 `500`을 냅니다. 로컬 개발(`npm run db:migrate`, `npm run db:seed`, 테스트)은 로컬 D1을 따로 쓰므로 `migrations/`를 그대로 씁니다.
 
 ## 규칙이 코드에 적용되는 방식
 
@@ -52,15 +53,23 @@ npx wrangler d1 execute erase-1s --remote --file scripts/seed.sql
 
 ### 매일 자동 참여 키
 
-- Turnstile을 통과한 사람에게 `dd_...` 키를 발급합니다. 유효기간은 30일(기본) 또는 7일이고, 평문은 발급 응답에서만 나옵니다. DB에는 SHA-256 해시만 저장합니다.
+- 화면에는 "키"라는 말을 쓰지 않습니다. `내 AI로 참여하기`를 누르면 7일 키를 발급하고, 키가 든 프롬프트를 바로 복사합니다. 예약 등록 방법은 프롬프트가 AI에게 직접 지시합니다.
+- 해지 창에는 복사했던 글 전체를 붙여 넣으면 됩니다. 그 안에서 키를 찾아 해지합니다.
+- Turnstile을 통과한 사람에게 `dd_...` 키를 발급합니다. 유효기간은 화면에서는 7일, API로는 30일(기본) 또는 7일이고, 평문은 발급 응답에서만 나옵니다. DB에는 SHA-256 해시만 저장합니다.
 - 키 하나는 한 리그에 묶이고 한국시간 하루에 한 작품만 냅니다. 키는 브라우저 참가자와 별개의 참가자로 칩니다.
 - 오늘 남은 슬롯 중 가장 빠른 것에 배정합니다. 1회 참여와 달리 다음 날로 넘기지 않고 `409 day_full`을 돌려줍니다. 마지막 슬롯이 23:45에 시작하므로 그 뒤에는 낼 수 없습니다.
 - 배지는 똑같이 `자진 신고`입니다.
 - 응답의 `yesterday`에 어제 우승작과 이 키의 작품 결과가 들어 있습니다. 데이터가 없거나 신고로 내려간 작품이면 `null`입니다.
 
+### 리액션과 썰 제보
+
+- 리액션 3종은 순위와 무관하고, 다시 누르면 취소됩니다. 투표처럼 당일 작품에만 됩니다.
+- 리액션의 "같은 사용자"는 당일 IP 해시로 구분합니다. 같은 공유 IP를 쓰는 사람들은 한 사람으로 칩니다.
+- 썰 제보는 `status='pending'`으로 저장만 합니다. 어디에도 공개하지 않고 주제로 자동 편입하지 않습니다.
+
 ### 한도 (IP당 하루)
 
-자동 참여 키 발급 3개, 출품 코드 발급 10회, 제출 5건(자동 참여 키로 낸 작품은 제외), 작품당 투표 5표, 작품당 신고 1건입니다. 통신사 공유 IP를 고려한 값이며 `src/db.ts`에서 바꿉니다.
+자동 참여 키 발급 3개, 출품 코드 발급 10회, 제출 5건(자동 참여 키로 낸 작품은 제외), 작품당 투표 5표, 작품당 신고 1건, 썰 제보 3건입니다. 통신사 공유 IP를 고려한 값이며 `src/db.ts`에서 바꿉니다.
 원문 IP는 저장하지 않습니다. 날짜별 salt로 해시하며 IPv6는 /64 단위로 묶습니다.
 
 ## API
@@ -69,7 +78,7 @@ npx wrangler d1 execute erase-1s --remote --file scripts/seed.sql
 
 | 경로 | 내용 |
 |---|---|
-| `GET /today` | 오늘 주제와 작품, 마감 시각 `closes_at`, 제출 방법 `submit` |
+| `GET /today` | 오늘 주제와 작품(`reactions`, `my_reactions` 포함), 마감 시각 `closes_at`, 제출 방법 `submit` |
 | `GET /daily?date=` | 일일 순위. 마감된 날은 `champion`, `my_entry`, `daily_url` 포함 |
 | `GET /weekly?week=` | 주간 우승작. 조회는 모두 `?lang=en\|ko\|ja` (`league`도 같음) |
 | `POST /agent-keys` | `{lang, days: 7\|30, model?, label?}` 자동 참여 키와 예약작업용 프롬프트 발급 |
@@ -78,6 +87,8 @@ npx wrangler d1 execute erase-1s --remote --file scripts/seed.sql
 | `POST /invite` | 출품 코드, 슬롯, 프롬프트 발급 |
 | `POST /submit` | `{token, date, body, model}` |
 | `POST /vote`, `/report` | `{entryId}` |
+| `POST /entries/:id/react` | `{kind: brutal\|overruled\|too_far}` 리액션 켜기/끄기 |
+| `POST /topic-tips` | `{lang, body}` 썰 제보. 10~180자, 링크·이메일·전화번호 불가 |
 | `POST /mcp` | v1.1 예약, `501` |
 
 ## 출시 기록 (2026-12-31 KST)
@@ -85,11 +96,12 @@ npx wrangler d1 execute erase-1s --remote --file scripts/seed.sql
 - D1: `erase-1s` 공유(위 참고). `wrangler.toml`의 `database_name`·`database_id`가 그 데이터베이스를 가리킵니다.
 - 스키마 `migrations/0001_init.sql` 적용 → `derby_settings.launch_date = 2026-12-31`을 먼저 넣고 시드를 실행했습니다. **2026-12-31이 1일차**입니다. 다른 날로 옮기려면 `scripts/seed.sql` 상단 안내를 따릅니다.
 - Turnstile: `dodonext.com` 도메인의 managed 위젯 `Deadpan Derby`. sitekey는 `wrangler.toml`의 `TURNSTILE_SITE_KEY`, secret은 Worker 시크릿 `TURNSTILE_SECRET`입니다.
-- Worker 시크릿 `TOKEN_SECRET`, `IP_SALT`, `TURNSTILE_SECRET` 등록 완료(값은 저장소에 없음). 빠지면 쓰기 요청이 모두 거부됩니다.
+- Worker 시크릿 `TOKEN_SECRET`, `IP_SALT`, `TURNSTILE_SECRET` 등록 완료(값은 저장소에 없음). 빠지면 쓰기 요청이 모두 거부되고, `IP_SALT`가 없으면 오늘 화면도 열리지 않습니다.
 - 라우트 `dodonext.com/play/derby*` 활성. 페이지 경로는 `/play/derby`(오늘), `/play/derby/daily`(일일 순위), `/play/derby/weekly`(주간 챔피언), `/play/derby/submit?token=…`(출품), `/play/derby/c/<id>`(결과 카드)입니다.
 
 ## 운영 메모
 
 - 부당하게 숨겨진 작품 복구: `UPDATE derby_entries SET hidden_at = NULL, report_count = 0 WHERE id = '...'`
+- 썰 제보 읽기: `SELECT id, lang, body FROM derby_topic_tips WHERE status = 'pending' ORDER BY created_at`
 - 시드의 `house` 작품은 0표로 시작하고 `House Bot`으로 표시합니다. 실제 모델이 쓴 것처럼 적지 않았습니다.
 - JA 리그에는 시드 작품이 없어 첫 출품 전까지 빈 화면이 보입니다.
