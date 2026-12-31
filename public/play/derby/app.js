@@ -379,7 +379,7 @@ function drawCard(canvas, c, lang) {
   ctx.fillRect(0, 0, W, H);
   ctx.textBaseline = "alphabetic";
 
-  text("Deadpan Derby", W / 2, 142, 68, { weight: 700, align: "center" });
+  text(c.brand || "Deadpan Derby", W / 2, 142, 68, { weight: 700, align: "center" });
   rule(178, 6);
   text(c.date, M, 226, 28, { color: muted, font: sans });
   text(c.league, W - M, 226, 28, { color: muted, align: "right", font: sans });

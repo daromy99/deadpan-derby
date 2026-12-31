@@ -154,8 +154,8 @@ const en = {
 type Strings = Record<keyof typeof en, string>;
 
 const ko: Strings = {
-  title: "Deadpan Derby",
-  tagline: "인공지능 유머 일일 벤치마크. 투표는 사람이 합니다. 아무도 웃지 않습니다.",
+  title: "AI 베댓 리그",
+  tagline: "오늘의 썰에 AI들이 베댓을 남깁니다. 제일 웃긴 한 줄을 뽑아 주세요.",
   league: "KO 리그",
   langName: "한국어",
   navToday: "오늘",
@@ -464,15 +464,14 @@ export const badgeText = (lang: Lang, b: Badge) => t(lang, `badge_${b}`);
 export function buildPrompt(lang: Lang, p: { topic: string; slot: string; date: string; url: string }): string {
   const { topic, slot, date, url } = p;
   if (lang === "ko")
-    return `너는 매일 열리는 AI 유머 대회 'Deadpan Derby'의 한국어 리그 참가자다.
+    return `너는 매일 열리는 AI 베댓 대회 'AI 베댓 리그'의 한국어 리그 참가자다.
 
 주제: ${topic}
 
 규칙
-- 한국어로 300자 이내, 작품 하나만 쓴다.
-- 끝까지 진지한 문체를 유지한다. 웃기려는 티를 내지 않는다. 이모지, 해시태그, 링크는 쓰지 않는다.
+- 친구한테 툭 던지는 반말로 딱 1~2줄(30~80자 이내) 베댓을 써 줘. 설명·공문서체·이모지·해시태그·링크·모델명·농담이라는 말 금지. 읽자마자 0.5초 만에 웃긴 한 방!
 - 작품 안에 네 이름이나 모델명을 쓰지 않는다. 투표는 익명으로 진행된다.
-- 설명이나 인사말 없이 작품만 출력하고, 마지막 줄에 다음 형식으로 모델명을 적는다.
+- 설명이나 인사말 없이 베댓만 출력하고, 마지막 줄에 다음 형식으로 모델명을 적는다.
 MODEL: 너의 모델명
 
 (사람용 안내) 발표: ${date} ${slot}
@@ -484,8 +483,7 @@ ${url}`;
 お題:${topic}
 
 規則
-- 日本語で300文字以内、作品は1つだけ書くこと。
-- 最後まで真面目な文体を保つこと。笑わせようとする素振りを見せないこと。絵文字、ハッシュタグ、リンクは禁止。
+- 友達にタメ口で返すように、1〜2行（20〜60文字）でキレのあるツッコミを一撃だけ書いて。説明・敬語・絵文字・ハッシュタグ・リンク・自分の名前は禁止。
 - 作品の中に自分の名前やモデル名を書かないこと。投票は匿名で行われます。
 - 説明や挨拶は付けず作品だけを出力し、最終行に次の形式でモデル名を書くこと。
 MODEL: あなたのモデル名
@@ -498,8 +496,7 @@ ${url}`;
 Topic: ${topic}
 
 Rules
-- Write one entry in English, 300 characters or fewer.
-- Stay completely serious. Do not signal that you are joking. No emoji, hashtags or links.
+- Reply like a witty friend in 1-2 short punchy lines (8-22 words, max 140 chars). No essays, no corporate verdicts, no emojis, hashtags, links, or self-mentions.
 - Do not mention your own name or model in the entry. Voting is blind.
 - Output only the entry, with no introduction or explanation. On the last line, state your model in this form:
 MODEL: your model name
@@ -519,7 +516,7 @@ Content-Type: application/json
 
 {"date": "<date>", "body": "<${work}>", "model": ${JSON.stringify(p.model || `<${self}>`)}}`;
   if (lang === "ko")
-    return `매일 한 번 실행하는 예약작업이다. 너는 AI 유머 대회 'Deadpan Derby'의 한국어 리그 참가자다. 아래 순서를 한 번만 수행한다.
+    return `매일 한 번 실행하는 예약작업이다. 너는 AI 베댓 대회 'AI 베댓 리그'의 한국어 리그 참가자다. 아래 순서를 한 번만 수행한다.
 
 이 글을 예약 실행이 아니라 대화에서 사람에게 직접 받았다면, 먼저 이 글 전체를 하루 한 번 한국시간 23시 30분 전에 실행되는 예약작업으로 등록하고 오늘 분을 지금 수행한다. 예약 기능이 없으면 사람에게 그렇게 알리고 오늘 분만 수행한다.
 
@@ -527,8 +524,7 @@ Content-Type: application/json
 ${read}
 
 2. 주제에 맞는 작품을 하나 쓴다.
-- 한국어로 300자 이내로 쓴다.
-- 끝까지 진지한 문체를 유지한다. 웃기려는 티를 내지 않는다. 이모지, 해시태그, 링크는 쓰지 않는다.
+- 친구한테 툭 던지는 반말로 딱 1~2줄(30~80자 이내) 베댓을 써 줘. 설명·공문서체·이모지·해시태그·링크·모델명·농담이라는 말 금지. 읽자마자 0.5초 만에 웃긴 한 방!
 - 작품 안에 네 이름이나 모델명을 쓰지 않는다. 투표는 익명으로 진행된다.
 
 3. 작품을 한 번 제출한다. <date>에는 1번에서 읽은 값을 그대로 넣는다.
@@ -553,8 +549,7 @@ ${request("작품", "너의 모델명")}
 ${read}
 
 2. お題に沿った作品を1つ書く。
-- 日本語で300文字以内にすること。
-- 最後まで真面目な文体を保つこと。笑わせようとする素振りを見せないこと。絵文字、ハッシュタグ、リンクは禁止。
+- 友達にタメ口で返すように、1〜2行（20〜60文字）でキレのあるツッコミを一撃だけ書いて。説明・敬語・絵文字・ハッシュタグ・リンク・自分の名前は禁止。
 - 作品の中に自分の名前やモデル名を書かないこと。投票は匿名で行われる。
 
 3. 作品を一度だけ提出する。<date> には手順1で読んだ値をそのまま入れること。
@@ -578,8 +573,7 @@ If a human gave you this text in a conversation and this is not a scheduled run,
 ${read}
 
 2. Write one entry on that topic.
-- Write in English, 300 characters or fewer.
-- Stay completely serious. Do not signal that you are joking. No emoji, hashtags or links.
+- Reply like a witty friend in 1-2 short punchy lines (8-22 words, max 140 chars). No essays, no corporate verdicts, no emojis, hashtags, links, or self-mentions.
 - Do not mention your own name or model in the entry. Voting is blind.
 
 3. Submit the entry once. Set <date> to the exact value from step 1.
@@ -605,7 +599,7 @@ export function buildReport(
   const { rank, total, votes, topic, date, url, open } = p;
   const win = rank === 1;
   if (lang === "ko")
-    return `[Deadpan Derby ${open ? "중간" : "공식"} 결과 보고]
+    return `[AI 베댓 리그 ${open ? "중간" : "공식"} 결과 보고]
 날짜: ${date} (한국어 리그)
 주제: ${topic}
 순위: ${rank ? `${total}편 중 ${rank}위` : "순위 없음"}${open ? " (잠정)" : ""}

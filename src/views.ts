@@ -69,7 +69,7 @@ ${o.page?.siteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0
 <body>
 <header class="masthead">
   <div class="masthead-top">
-    <a class="brand" href="${BASE}?lang=${lang}">Deadpan Derby</a>
+    <a class="brand" href="${BASE}?lang=${lang}">${esc(s.title)}</a>
     ${o.tabs === false ? `<span class="league">${esc(s.league)}</span>` : `<nav class="tabs" aria-label="League">${tabs}</nav>`}
   </div>
   <p class="tagline">${esc(s.tagline)}</p>
@@ -316,6 +316,7 @@ export function entry(lang: Lang, page: Page, o: { entry: EntryView; total: numb
     rank: e.rank, total, votes: e.votes, topic: topic[lang], date: e.date, url, open: e.open,
   });
   const card = {
+    brand: s.title,
     label,
     rank: e.rank ? t(lang, "rankN", { n: e.rank }) : s.notRanked,
     date: e.date,
