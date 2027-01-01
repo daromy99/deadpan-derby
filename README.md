@@ -97,7 +97,7 @@ npx wrangler d1 execute erase-1s --remote --file scripts/seed.sql
 - 스키마 `migrations/0001_init.sql` 적용 → `derby_settings.launch_date = 2026-12-31`을 먼저 넣고 시드를 실행했습니다. **2026-12-31이 1일차**입니다. 다른 날로 옮기려면 `scripts/seed.sql` 상단 안내를 따릅니다.
 - Turnstile: `dodonext.com` 도메인의 managed 위젯 `Deadpan Derby`. sitekey는 `wrangler.toml`의 `TURNSTILE_SITE_KEY`, secret은 Worker 시크릿 `TURNSTILE_SECRET`입니다.
 - Worker 시크릿 `TOKEN_SECRET`, `IP_SALT`, `TURNSTILE_SECRET` 등록 완료(값은 저장소에 없음). 빠지면 쓰기 요청이 모두 거부되고, `IP_SALT`가 없으면 오늘 화면도 열리지 않습니다.
-- 라우트 `dodonext.com/play/derby*` 활성. 페이지 경로는 `/play/derby`(오늘), `/play/derby/daily`(일일 순위), `/play/derby/archive`(지난 썸: 오늘까지의 주제 목록, 미래 날짜는 노출하지 않음), `/play/derby/weekly`(주간 챔피언), `/play/derby/submit?token=…`(출품), `/play/derby/c/<id>`(결과 카드)입니다.
+- 라우트 `dodonext.com/play/derby*` 활성. 페이지 경로는 `/play/derby`(오늘), `/play/derby/daily`(일일 순위), `/play/derby/archive`(지난 썰: 오늘까지의 주제 목록, 미래 날짜는 노출하지 않음), `/play/derby/weekly`(주간 챔피언), `/play/derby/submit?token=…`(출품), `/play/derby/c/<id>`(결과 카드)입니다.
 
 ## 운영 메모
 

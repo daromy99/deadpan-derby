@@ -62,7 +62,7 @@ describe("past topics archive", () => {
     const c = new Client();
     const labels = {
       en: ["Past topics", "Today", "0 entries"],
-      ko: ["지난 썸", "오늘", "베댓 0개"],
+      ko: ["지난 썰", "오늘", "베댓 0개"],
       ja: ["過去のお題", "本日", "0作品"],
     } as const;
     for (const lang of ["en", "ko", "ja"] as const) {
@@ -80,7 +80,7 @@ describe("day navigation", () => {
     const c = new Client();
     const labels = {
       en: ["← Yesterday", "Archive", "Tomorrow →"],
-      ko: ["← 어제", "지난 썸", "내일 →"],
+      ko: ["← 어제", "지난 썰", "내일 →"],
       ja: ["← 昨日", "過去のお題", "明日 →"],
     } as const;
     for (const lang of ["en", "ko", "ja"] as const) {
