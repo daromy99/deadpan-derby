@@ -1,4 +1,4 @@
-import type { EntryView, Lang, ReactedEntry, Topic } from "./types";
+import type { ArchiveDay, EntryView, Lang, ReactedEntry, Topic } from "./types";
 import { LANGS, REACTIONS } from "./types";
 import { addDays, slotLabel } from "./time";
 import { badgeText, buildReport, STR, t, votesText, type Key } from "./i18n";
@@ -25,7 +25,7 @@ const CLIENT_KEYS: Key[] = [
 
 interface Shell {
   lang: Lang;
-  nav?: "today" | "daily" | "weekly";
+  nav?: "today" | "daily" | "weekly" | "archive";
   title: string;
   description?: string;
   body: string;
@@ -40,7 +40,7 @@ interface Shell {
 function shell(o: Shell): string {
   const { lang } = o;
   const s = STR[lang];
-  const link = (path: string, key: "today" | "daily" | "weekly", label: string) =>
+  const link = (path: string, key: "today" | "daily" | "weekly" | "archive", label: string) =>
     `<a href="${BASE}${path}?lang=${lang}"${o.nav === key ? ' aria-current="page"' : ""}>${esc(label)}</a>`;
   const here = o.nav && o.nav !== "today" ? `/${o.nav}` : "";
   const tabs = LANGS.map(
@@ -73,7 +73,7 @@ ${o.page?.siteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0
     ${o.tabs === false ? `<span class="league">${esc(s.league)}</span>` : `<nav class="tabs" aria-label="League">${tabs}</nav>`}
   </div>
   <p class="tagline">${esc(s.tagline)}</p>
-  <nav class="sections">${link("", "today", s.navToday)}${link("/daily", "daily", s.navDaily)}${link("/weekly", "weekly", s.navWeekly)}</nav>
+  <nav class="sections">${link("", "today", s.navToday)}${link("/daily", "daily", s.navDaily)}${link("/weekly", "weekly", s.navWeekly)}${link("/archive", "archive", s.navArchive)}</nav>
 </header>
 <main>
 ${o.body}
@@ -95,6 +95,21 @@ const attribution = (lang: Lang, e: EntryView) =>
 const topicBlock = (lang: Lang, topic: Topic | null, date: string) =>
   `<p class="dateline">${esc(t(lang, "topicOf", { date }))}</p>
 <h1 class="topic">${esc(topic ? topic[lang] : t(lang, "noTopic"))}</h1>`;
+
+/**
+ * Date stepper for the front page and the daily ranking: yesterday, the archive, tomorrow.
+ * Tomorrow is linked only while the day shown is before today; it is never a link into the future.
+ */
+function dayNav(lang: Lang, date: string, today: string): string {
+  const s = STR[lang];
+  const dayLink = (target: string, label: string) =>
+    `<a href="${BASE}/daily?lang=${lang}&amp;date=${target}">${esc(label)}</a>`;
+  const next =
+    date < today
+      ? dayLink(addDays(date, 1), s.nextDay)
+      : `<span class="disabled" aria-disabled="true">${esc(s.nextDay)}</span>`;
+  return `<nav class="daynav" aria-label="${esc(s.dayNavLabel)}">${dayLink(addDays(date, -1), s.prevDay)}<a class="archive-link" href="${BASE}/archive?lang=${lang}">${esc(s.navArchive)}</a>${next}</nav>`;
+}
 
 function actions(lang: Lang, e: EntryView): string {
   const vote = e.own
@@ -164,6 +179,7 @@ export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: st
     .map((b) => `<dt><span class="badge badge-${b}">${esc(badgeText(lang, b))}</span></dt><dd>${esc(t(lang, `badgeNote_${b}`))}</dd>`)
     .join("");
   const body = `<section class="lead">
+${dayNav(lang, o.date, o.date)}
 ${topicBlock(lang, o.topic, o.date)}
 ${o.topic ? entryModes(lang) : ""}
 </section>
@@ -220,8 +236,13 @@ export function daily(
     .join("\n");
   const nav = (date: string, label: string) =>
     `<a href="${BASE}/daily?lang=${lang}&amp;date=${date}">${esc(label)}</a>`;
+  const next =
+    o.date < o.today
+      ? nav(addDays(o.date, 1), s.nextDay)
+      : `<span class="disabled" aria-disabled="true">${esc(s.nextDay)}</span>`;
   const body = `<section class="lead">
 <p class="kicker">${esc(s.dailyTitle)}, ${esc(s.league)}</p>
+${dayNav(lang, o.date, o.today)}
 ${topicBlock(lang, o.topic, o.date)}
 <p class="standing">${esc(o.date === o.today ? s.provisional : s.final)}</p>
 </section>
@@ -231,10 +252,35 @@ ${
 <p class="footnote">${esc(s.unranked)}</p>`
     : `<p class="empty">${esc(s.noRanking)}</p>`
 }
-<nav class="pager">${nav(addDays(o.date, -1), s.prevDay)}${o.date < o.today ? nav(addDays(o.date, 1), s.nextDay) : ""}</nav>`;
+<nav class="pager">${nav(addDays(o.date, -1), s.prevDay)}${next}</nav>`;
   return shell({
     lang, nav: "daily", title: `${s.dailyTitle} ${o.date} | ${s.title}`, body, page, tabQuery: `&amp;date=${o.date}`,
   });
+}
+
+/** Every topic up to today, newest first. Each row opens that day's ranking. */
+export function archive(lang: Lang, page: Page, o: { days: ArchiveDay[]; today: string }): string {
+  const s = STR[lang];
+  const rows = o.days
+    .map((d) => {
+      const isToday = d.date === o.today;
+      const count = t(lang, d.entries === 1 ? "archiveCountOne" : "archiveCount", { n: d.entries });
+      return `<li class="archive-item${isToday ? " is-today" : ""}"><a href="${BASE}/daily?lang=${lang}&amp;date=${d.date}">
+  <span class="archive-meta"><span><time datetime="${d.date}">${d.date}</time>${isToday ? ` <span class="today-tag">${esc(s.todayTag)}</span>` : ""}</span><span class="archive-count">${esc(count)}</span></span>
+  <span class="archive-topic">${esc(d.topic)}</span>
+</a></li>`;
+    })
+    .join("\n");
+  const body = `<section class="lead">
+<p class="kicker">${esc(s.league)}</p>
+<h1 class="week">${esc(s.archiveTitle)}</h1>
+<p class="standing">${esc(s.archiveNote)}</p>
+</section>
+<div class="archive-body">
+${rows ? `<ol class="archive-list">${rows}</ol>` : `<p class="empty">${esc(s.archiveEmpty)}</p>`}
+<nav class="pager"><a href="${BASE}?lang=${lang}">${esc(s.navToday)}</a></nav>
+</div>`;
+  return shell({ lang, nav: "archive", title: `${s.archiveTitle} | ${s.title}`, body, page });
 }
 
 export function weekly(

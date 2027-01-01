@@ -51,6 +51,13 @@ export interface EntryView {
   open: boolean;
 }
 
+/** One day of the past-topic archive: a scheduled topic up to today and how many entries are public for this league. */
+export interface ArchiveDay {
+  date: string;
+  topic: string;
+  entries: number;
+}
+
 export const REACTIONS = ["brutal", "overruled", "too_far"] as const;
 export type Reaction = (typeof REACTIONS)[number];
 

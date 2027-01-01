@@ -178,6 +178,11 @@ async function route(req: Request, env: Env, url: URL, lang: Lang, now: number, 
     return html(views.daily(lang, page, { topic, date, today, entries }));
   }
 
+  if (path === "/archive") {
+    const days = await db.listArchive(env.DB, lang, today, now);
+    return html(views.archive(lang, page, { days, today }));
+  }
+
   if (path === "/weekly") {
     const w = weekOf(url, today);
     const winners = await db.weekWinners(env.DB, lang, w.monday, now);
