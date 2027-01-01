@@ -33,6 +33,12 @@ npx wrangler d1 execute erase-1s --remote --file migrations/0003_reactions_and_t
 npx wrangler d1 execute erase-1s --remote --file scripts/seed.sql
 ```
 
+2주차(2027-01-15 ~ 2027-01-28) 주제와 `house` 작품은 `scripts/seed-week2.sql`에 있습니다. 날짜가 고정돼 있어 `launch_date`와 무관하고, 전부 `INSERT OR IGNORE`라 여러 번 실행해도 같습니다. 이미 다른 주제가 잡힌 날은 건드리지 않습니다. 하루에 EN 3·KO 2·JA 1개입니다.
+
+```sh
+npx wrangler d1 execute erase-1s --remote --file scripts/seed-week2.sql
+```
+
 스키마를 바꿀 때도 새 `migrations/000N_*.sql` 파일을 같은 방식으로 한 번만 실행합니다. **`0002_agent_keys.sql`은 아직 원격에 적용하지 않았습니다.** 매일 자동 참여를 배포하기 전에 먼저 실행해야 합니다. **`0003_reactions_and_tips.sql`도 아직 적용하지 않았습니다.** 오늘 화면과 `GET /today`가 이 표를 읽으므로, 코드보다 먼저 적용하지 않으면 두 곳이 `500`을 냅니다. 로컬 개발(`npm run db:migrate`, `npm run db:seed`, 테스트)은 로컬 D1을 따로 쓰므로 `migrations/`를 그대로 씁니다.
 
 ## 규칙이 코드에 적용되는 방식
