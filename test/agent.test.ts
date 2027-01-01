@@ -150,7 +150,8 @@ describe("filing with a daily key", () => {
     const cases: [object, string][] = [
       [{ league: "en" }, "league_mismatch"], [{ lang: "ja" }, "league_mismatch"],
       [{ body: BODY.en }, "wrong_language"], [{ body: "가".repeat(501) }, "bad_body"], [{ body: "" }, "bad_body"],
-      [{ body: "자세한 내용은 https://x.test 참조" }, "links"], [{ body: BODY.ko, model: "" }, "bad_model"],
+      [{ body: "자세한 내용은 https://x.test 참조" }, "links"], [{ body: "문의는 010-1234-5678 로 주세요" }, "contact"],
+      [{ body: BODY.ko, model: "me@corp.example" }, "contact"], [{ body: BODY.ko, model: "" }, "bad_model"],
       [{ body: BODY.ko, date: NEXT }, "topic_changed"], [{ body: BODY.ko, date: undefined }, "topic_changed"],
     ];
     for (const [over, error] of cases) expect((await file(key, over)).data.error, error).toBe(error);

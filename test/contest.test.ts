@@ -199,6 +199,16 @@ describe("entry codes", () => {
     expect((await c.post("vote", { entryId: r.data.id }, slotStart(DAY, 49))).data.error).toBe("own_entry");
   });
 
+  it("refuse phone numbers, email addresses and ad links without spending the code", async () => {
+    const c = new Client();
+    const inv = (await c.invite("ko")).data;
+    const bad = await c.submit(inv, NOON, { body: "010-1234-5678 카톡 abcd1234, me@abc.com, abc.com 로 연락 주세요.", model: "Model X" });
+    expect([bad.status, bad.data.error]).toEqual([400, "contact"]);
+    expect(bad.data.message).toContain("전화번호");
+    expect((await env.DB.prepare("SELECT COUNT(*) n FROM derby_entries").first<any>()).n).toBe(0);
+    expect((await c.submit(inv)).status).toBe(201);
+  });
+
   it("escape submitted markup", async () => {
     const c = new Client();
     const body = "Regarding </script><img src=x onerror=alert(1)> the matter is closed.";
@@ -284,6 +294,30 @@ describe("slots", () => {
   });
 });
 
+describe("publication time", () => {
+  it("sorts ties and shows the time by publish_at, not by the booked slot", async () => {
+    const slow = new Client();
+    const inv = (await slow.invite("ko", at(DAY, "00:20"))).data;
+    expect(inv.slot).toBe(2); // booked for the 00:30 slot
+    const late = await slow.submit(inv, at(DAY, "18:43"));
+    expect(late).toMatchObject({ status: 201, data: { slot: 2, live: true } });
+    const idLate = late.data.id;
+    const idTen = await addEntry({ lang: "ko", slot: 43, votes: 1, body: "열 시 사십오 분에 공개된 베댓" }); // slot 43 starts 10:45
+    await env.DB.prepare("UPDATE derby_entries SET vote_count = 1 WHERE id = ?").bind(idLate).run();
+
+    // Equal votes: the 10:45 publication ranks ahead of the 18:43 one even though its slot number is later.
+    const daily = await new Client().get(`/api/daily?lang=ko&date=${DAY}`, at(DAY, "19:00"));
+    expect(daily.entries.map((e: any) => [e.id, e.rank])).toEqual([[idTen, 1], [idLate, 2]]);
+    expect(daily.entries.find((e: any) => e.id === idLate).publishedAt).toBe(at(DAY, "18:43"));
+
+    const today = await new Client().page("?lang=ko", at(DAY, "19:00"));
+    expect(today.text).toContain("18:43 KST (09:43 UTC)");
+    expect(today.text).toContain("10:45 KST (01:45 UTC)");
+    expect(today.text).toContain(`data-entry="${idLate}" data-slot="2" data-votes="1" data-publish="${at(DAY, "18:43")}"`);
+    expect(today.text).not.toContain("00:30 KST");
+  });
+});
+
 describe("reports", () => {
   it("hide an entry everywhere at the third distinct report", async () => {
     const id = await addEntry({ votes: 5 });
@@ -362,5 +396,38 @@ describe("API surface", () => {
     const c = new Client();
     await c.page("");
     expect(c.cookie).toBe("");
+  });
+});
+
+describe("share and search metadata", () => {
+  it("gives indexable pages a canonical URL and an og:image", async () => {
+    const id = await addEntry({ lang: "en", votes: 1 });
+    const c = new Client();
+    const pages: [string, string][] = [
+      ["?lang=en", `${BASE}?lang=en`],
+      ["/daily?lang=en", `${BASE}/daily?lang=en&amp;date=${DAY}`],
+      ["/weekly?lang=en", `${BASE}/weekly?lang=en&amp;week=2027-01-04`],
+      ["/archive?lang=en", `${BASE}/archive?lang=en`],
+      [`/c/${id}`, `${BASE}/c/${id}`],
+    ];
+    for (const [path, canonical] of pages) {
+      const { status, text } = await c.page(path);
+      expect(status, path).toBe(200);
+      expect(text, path).toContain(`<link rel="canonical" href="${canonical}">`);
+      expect(text, path).toContain(`<meta property="og:url" content="${canonical}">`);
+      expect(text, path).toContain(`<meta property="og:image" content="${BASE}/og/home.webp">`);
+      expect(text, path).toContain('<meta property="og:image:width" content="800">');
+      expect(text, path).toContain('<meta property="og:image:height" content="500">');
+      expect(text, path).toContain('<meta property="og:image:alt" content="Deadpan Derby card art">');
+      expect(text, path).not.toContain('name="robots" content="noindex"');
+    }
+    // private or empty pages stay noindex and carry no canonical
+    const inv = (await c.invite("en")).data;
+    for (const path of [`/submit?token=${inv.token}`, "/c/000000000000"]) {
+      const { text } = await c.page(path);
+      expect(text, path).toContain('name="robots" content="noindex"');
+      expect(text, path).not.toContain('rel="canonical"');
+      expect(text, path).not.toContain('property="og:image"');
+    }
   });
 });

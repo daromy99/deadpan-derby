@@ -1,6 +1,6 @@
 import type { ArchiveDay, EntryRow, EntryView, Lang, ReactedEntry, Reaction, Topic } from "./types";
 import { REACTIONS } from "./types";
-import { addDays, contestDate, DAY_MS, slotOf, slotStart, SLOT_MS, SLOTS } from "./time";
+import { addDays, contestDate, DAY_MS, isDate, slotOf, slotStart, SLOT_MS, SLOTS } from "./time";
 import { newAgentKey, openToken, randomId, sha256, signToken, type TokenPayload } from "./crypto";
 
 export const TOKEN_TTL_MS = 24 * 3_600_000;
@@ -53,6 +53,7 @@ function toView(r: EntryRow, rank: number | null, voted: boolean, viewer: string
     slot: r.slot,
     body: r.body,
     votes: r.vote_count,
+    publishedAt: r.publish_at,
     rank,
     revealed,
     model: revealed ? r.model_name : null,
@@ -77,7 +78,7 @@ export async function listDay(
               EXISTS (SELECT 1 FROM derby_votes v WHERE v.entry_id = e.id AND v.voter_id = ?) AS voted
          FROM derby_entries e
         WHERE contest_date = ? AND lang = ? AND hidden_at IS NULL AND publish_at <= ?
-        ORDER BY vote_count DESC, slot`,
+        ORDER BY vote_count DESC, publish_at, slot`,
     )
     .bind(viewer ?? "", date, lang, now)
     .all<EntryRow & { voted: number }>();
@@ -111,7 +112,7 @@ export async function weekWinners(db: D1Database, lang: Lang, monday: string, no
     .prepare(
       `SELECT * FROM (
          SELECT ${ENTRY_COLS},
-                ROW_NUMBER() OVER (PARTITION BY contest_date ORDER BY vote_count DESC, slot) AS rn
+                ROW_NUMBER() OVER (PARTITION BY contest_date ORDER BY vote_count DESC, publish_at, slot) AS rn
            FROM derby_entries
           WHERE lang = ? AND contest_date BETWEEN ? AND ? AND contest_date < ?
             AND hidden_at IS NULL AND vote_count > 0
@@ -128,6 +129,12 @@ export const weekLeader = (winners: EntryView[]): EntryView | null =>
 
 export const getEntry = (db: D1Database, id: string) =>
   db.prepare(`SELECT ${ENTRY_COLS} FROM derby_entries WHERE id = ?`).bind(id).first<EntryRow>();
+
+/** First contest date written by the seed. Null when the database has no setting yet. */
+export async function launchDate(db: D1Database): Promise<string | null> {
+  const row = await db.prepare("SELECT value FROM derby_settings WHERE key = 'launch_date'").first<{ value: string }>();
+  return row && isDate(row.value) ? row.value : null;
+}
 
 // ---------- slots and invites ----------
 
@@ -476,11 +483,11 @@ export async function reportEntry(
 
 // ---------- reactions ----------
 
-/** Adds reaction counts to one league's day. */
+/** Adds reaction counts to one league's day. `voter` is the viewer's participant hash, or null without a cookie. */
 export async function withReactions(
   db: D1Database,
   entries: EntryView[],
-  o: { lang: Lang; date: string; voterHash: string },
+  o: { lang: Lang; date: string; voter: string | null },
 ): Promise<ReactedEntry[]> {
   const { results } = await db
     .prepare(
@@ -488,7 +495,7 @@ export async function withReactions(
          FROM derby_entries e JOIN derby_reactions r ON r.entry_id = e.id
         WHERE e.contest_date = ? AND e.lang = ? GROUP BY r.entry_id, r.kind`,
     )
-    .bind(o.voterHash, o.date, o.lang)
+    .bind(o.voter ?? "", o.date, o.lang)
     .all<{ entry_id: string; kind: Reaction; n: number; mine: number }>();
   return entries.map((e) => {
     const rows = results.filter((r) => r.entry_id === e.id);
@@ -502,24 +509,25 @@ export async function withReactions(
 }
 
 /**
- * Turns one reaction on or off. Closes with the day, like voting: the hash is salted per day,
- * so a later visit could neither recognize nor withdraw an earlier reaction.
+ * Turns one reaction on or off for one visitor. Keyed by the visitor's participant id (the same
+ * hash votes use), not by address, so two people behind one address keep their own toggles.
+ * Closes with the day, like voting.
  */
 export async function toggleReaction(
   db: D1Database,
-  o: { entryId: string; kind: Reaction; voterHash: string; now: number },
+  o: { entryId: string; kind: Reaction; voter: string; now: number },
 ): Promise<{ ok: true; active: boolean; count: number } | { ok: false; error: "not_found" | "voting_closed" }> {
   const e = await getEntry(db, o.entryId);
   if (!e || e.hidden_at !== null || e.publish_at > o.now) return { ok: false, error: "not_found" };
   if (e.contest_date !== contestDate(o.now)) return { ok: false, error: "voting_closed" };
   const removed = await db
     .prepare("DELETE FROM derby_reactions WHERE entry_id = ? AND kind = ? AND voter_hash = ? RETURNING 1")
-    .bind(e.id, o.kind, o.voterHash)
+    .bind(e.id, o.kind, o.voter)
     .first();
   if (!removed)
     await db
       .prepare("INSERT OR IGNORE INTO derby_reactions (entry_id, kind, voter_hash, created_at) VALUES (?, ?, ?, ?)")
-      .bind(e.id, o.kind, o.voterHash, o.now)
+      .bind(e.id, o.kind, o.voter, o.now)
       .run();
   const total = await db
     .prepare("SELECT COUNT(*) AS n FROM derby_reactions WHERE entry_id = ? AND kind = ?")

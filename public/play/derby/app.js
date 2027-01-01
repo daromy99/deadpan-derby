@@ -24,6 +24,8 @@ let warming = null;
 const TOKEN_TTL = 4 * 60 * 1000;
 // A stalled widget (in-app browsers, a challenge nobody saw) must not hold the button on "Preparing…" forever.
 const TOKEN_WAIT = 12 * 1000;
+// Once the visitor is looking at the checkbox card, give them time to tick it instead of resetting at 12 seconds.
+const INTERACTIVE_WAIT = 2 * 60 * 1000;
 
 // Floats the widget as a card when Turnstile asks the visitor to tick a box.
 function showCheck(on) {
@@ -31,13 +33,27 @@ function showCheck(on) {
   if (el) el.classList.toggle("turnstile-active", on);
 }
 
+// Releases the attempt if the widget does not answer within `ms`, and resets the widget so the next click starts clean.
+function stopWait() {
+  clearTimeout(waitTimer);
+  waitTimer = null;
+}
+function armWait(attempt, ms) {
+  stopWait();
+  waitTimer = setTimeout(() => {
+    if (settle !== attempt) return;
+    finishToken(null);
+    // A stalled widget stays stalled until it is reset.
+    try { if (widget !== null) window.turnstile.reset(widget); } catch { /* widget is gone */ }
+  }, ms);
+}
+
 // Ends the attempt that is waiting; duplicate or late widget callbacks then do nothing.
 function finishToken(token) {
   const attempt = settle;
   if (!attempt) return;
   settle = null;
-  clearTimeout(waitTimer);
-  waitTimer = null;
+  stopWait();
   showCheck(false);
   if (token) attempt.resolve(token);
   else attempt.reject(new Error(D.s.err_network));
@@ -53,15 +69,27 @@ function renderWidget() {
     "error-callback": () => finishToken(null),
     "timeout-callback": () => finishToken(null),
     "expired-callback": () => finishToken(null),
-    "before-interactive-callback": () => { if (settle) showCheck(true); },
-    "after-interactive-callback": () => showCheck(false),
+    "before-interactive-callback": () => {
+      if (!settle) return;
+      // A background prewarm must not pop the checkbox card at a visitor who has not asked for anything yet:
+      // drop that attempt quietly, and the next click shows the card and handles the challenge itself.
+      if (settle.quiet) { finishToken(null); return; }
+      showCheck(true);
+      // The 12-second reset must not fire while the visitor is reading and ticking the box.
+      armWait(settle, INTERACTIVE_WAIT);
+    },
+    "after-interactive-callback": () => {
+      showCheck(false);
+      // Back to the short guard for the rest of the exchange.
+      if (settle) armWait(settle, TOKEN_WAIT);
+    },
   });
 }
 
 /** Prepares a token in the background so the next click does not wait for Turnstile. */
 function prewarm() {
   if (!D.siteKey || warming || (cachedToken && Date.now() - cachedAt < TOKEN_TTL)) return;
-  const token = (queue = queue.catch(() => {}).then(freshToken));
+  const token = (queue = queue.catch(() => {}).then(() => freshToken(true)));
   warming = token.then(
     (t) => { cachedToken = t; cachedAt = Date.now(); warming = null; },
     () => { warming = null; },
@@ -84,20 +112,15 @@ function humanToken() {
     return (queue = queue.catch(() => {}).then(freshToken));
   })();
 }
-async function freshToken() {
+async function freshToken(quiet = false) {
   for (let i = 0; !window.turnstile && i < 50; i++) await new Promise((r) => setTimeout(r, 100));
   if (!window.turnstile) throw new Error(D.s.err_network);
   return new Promise((resolve, reject) => {
     // An attempt still pending can no longer answer; release its caller before starting again.
     finishToken(null);
-    const attempt = { resolve, reject };
+    const attempt = { resolve, reject, quiet };
     settle = attempt;
-    waitTimer = setTimeout(() => {
-      if (settle !== attempt) return;
-      finishToken(null);
-      // A stalled widget stays stalled until it is reset, so the next click starts clean.
-      try { if (widget !== null) window.turnstile.reset(widget); } catch { /* widget is gone */ }
-    }, TOKEN_WAIT);
+    armWait(attempt, TOKEN_WAIT);
     const run = () => {
       if (settle !== attempt) return;
       try {
@@ -206,10 +229,13 @@ function sortEntries(mode) {
   if (!entryList) return;
   entrySort = mode;
   const rows = [...entryList.children];
+  // Newest means the latest publication (publish_at), which can be later than the slot it was booked in.
   rows.sort((a, b) =>
     mode === "new"
-      ? Number(b.dataset.slot) - Number(a.dataset.slot)
-      : Number(b.dataset.votes) - Number(a.dataset.votes) || Number(a.dataset.slot) - Number(b.dataset.slot),
+      ? Number(b.dataset.publish) - Number(a.dataset.publish) || Number(b.dataset.slot) - Number(a.dataset.slot)
+      : Number(b.dataset.votes) - Number(a.dataset.votes) ||
+        Number(a.dataset.publish) - Number(b.dataset.publish) ||
+        Number(a.dataset.slot) - Number(b.dataset.slot),
   );
   entryList.replaceChildren(...rows);
   for (const btn of document.querySelectorAll("[data-sort]")) {
@@ -391,7 +417,7 @@ if (D.submit) {
   const count = () => { $("f-count").textContent = `${[...body.value.trim()].length} / 500`; };
   body.addEventListener("input", () => {
     // Move a trailing "MODEL: name" line into its own field.
-    const m = /\n?[*_`\s]*MODEL\s*[:：]\s*(.+?)[*_`\s]*$/i.exec(body.value);
+    const m = /(?:^|\n)[*_`\s]*MODEL\s*[:：]\s*(.+?)[*_`\s]*$/i.exec(body.value);
     if (m && !m[1].includes("\n")) {
       model.value = m[1].slice(0, 60);
       body.value = body.value.slice(0, m.index).trimEnd();

@@ -70,6 +70,13 @@ const viewerId = async (req: Request) => {
   return pid ? sha256(`pid:${pid}`) : null;
 };
 
+/** The visitor cookie votes, reports and reactions share. Created on first action, never on a page view. */
+const participantCookie = (pid: string, url: URL) => ({
+  "set-cookie":
+    `${COOKIE}=${pid}; Path=${BASE}; Max-Age=31536000; HttpOnly; SameSite=Lax` +
+    (url.protocol === "https:" ? "; Secure" : ""),
+});
+
 const clientIp = (req: Request) => req.headers.get("cf-connecting-ip") ?? "unknown";
 
 const bearer = (req: Request) => /^Bearer\s+(dd_[\w-]{43})$/i.exec(req.headers.get("authorization") ?? "")?.[1];
@@ -97,16 +104,6 @@ export function matchesLeague(lang: Lang, body: string): boolean {
   return latin > hangul + kana + han;
 }
 
-export function validateEntry(lang: Lang, body: string, model: string): string | null {
-  const len = [...body].length;
-  if (len < 1 || len > MAX_BODY) return "bad_body";
-  if (!model || [...model].length > MAX_MODEL) return "bad_model";
-  if (/https?:\/\/|www\./i.test(body) || /https?:\/\/|www\./i.test(model)) return "links";
-  if (model.length >= 3 && body.toLowerCase().includes(model.toLowerCase())) return "model_in_body";
-  if (!matchesLeague(lang, body)) return "wrong_language";
-  return null;
-}
-
 const CONTACT = [
   /https?:\/\/|www\.|\b[\w-]+\.(?:com|net|org|kr|jp|io|me|gg|ly|app|dev|shop|xyz|link|info|biz)\b/i,
   /\S+@\S+\.\S+/,
@@ -114,12 +111,28 @@ const CONTACT = [
   /(?<!\d)(?:\+\d{1,3}[\s.\u2010-\u2015-]?\(?\d{1,4}|\(?0\d{1,3}|\(?\d{3})\)?[\s.\u2010-\u2015-]?\d{3,4}[\s.\u2010-\u2015-]?\d{3,4}(?!\d)/,
 ];
 
+// NFKC folds full-width digits and letters, which are common in Japanese input.
+const hasContact = (text: string) => {
+  const folded = text.normalize("NFKC");
+  return CONTACT.some((re) => re.test(folded));
+};
+
+export function validateEntry(lang: Lang, body: string, model: string): string | null {
+  const len = [...body].length;
+  if (len < 1 || len > MAX_BODY) return "bad_body";
+  if (!model || [...model].length > MAX_MODEL) return "bad_model";
+  if (/https?:\/\/|www\./i.test(body) || /https?:\/\/|www\./i.test(model)) return "links";
+  // Public entries get the same contact check as private topic tips: no phone, email or ad domain.
+  if (hasContact(`${body}\n${model}`)) return "contact";
+  if (model.length >= 3 && body.toLowerCase().includes(model.toLowerCase())) return "model_in_body";
+  if (!matchesLeague(lang, body)) return "wrong_language";
+  return null;
+}
+
 export function validateTip(body: string): string | null {
   const len = [...body].length;
   if (len < MIN_TIP || len > MAX_TIP) return "bad_tip";
-  // NFKC folds full-width digits and letters, which are common in Japanese input.
-  const text = body.normalize("NFKC");
-  return CONTACT.some((re) => re.test(text)) ? "tip_contact" : null;
+  return hasContact(body) ? "tip_contact" : null;
 }
 
 // Drops control and bidi-override characters that could disturb the page or the card.
@@ -165,17 +178,20 @@ async function route(req: Request, env: Env, url: URL, lang: Lang, now: number, 
   if (path === "/") {
     const topic = await db.topicFor(env.DB, today, today);
     const entries = await db.listDay(env.DB, lang, today, viewer, now);
-    const voterHash = await hashIp(clientIp(req), today, secret(env.IP_SALT));
-    const reacted = await db.withReactions(env.DB, entries, { lang, date: today, voterHash });
-    return html(views.today(lang, page, { topic, date: today, entries: reacted }));
+    const reacted = await db.withReactions(env.DB, entries, { lang, date: today, voter: viewer });
+    const earliest = await db.launchDate(env.DB);
+    return html(views.today(lang, page, { topic, date: today, entries: reacted, earliest }));
   }
 
   if (path === "/daily") {
     const q = url.searchParams.get("date");
+    const earliest = await db.launchDate(env.DB);
+    // Days before the contest opened never existed: a 404 keeps crawlers off endless empty pages.
+    if (isDate(q) && q <= today && earliest && q < earliest) return html(views.message(lang, t(lang, "notFound")), 404);
     const date = isDate(q) && q <= today ? q : today;
     const topic = await db.topicFor(env.DB, date, today);
     const entries = await db.listDay(env.DB, lang, date, viewer, now);
-    return html(views.daily(lang, page, { topic, date, today, entries }));
+    return html(views.daily(lang, page, { topic, date, today, entries, earliest }));
   }
 
   if (path === "/archive") {
@@ -292,13 +308,14 @@ async function api(
     const viewer = await viewerId(req);
     if (path === "/today" || path === "/daily") {
       const q = url.searchParams.get("date");
+      if (path === "/daily" && isDate(q) && q <= today) {
+        const earliest = await db.launchDate(env.DB);
+        if (earliest && q < earliest) return fail(lang, "not_found");
+      }
       const date = path === "/daily" && isDate(q) && q <= today ? q : today;
       const topic = await db.topicFor(env.DB, date, today);
       let entries = await db.listDay(env.DB, lang, date, viewer, now);
-      if (path === "/today") {
-        const voterHash = await hashIp(clientIp(req), today, secret(env.IP_SALT));
-        entries = await db.withReactions(env.DB, entries, { lang, date, voterHash });
-      }
+      if (path === "/today") entries = await db.withReactions(env.DB, entries, { lang, date: today, voter: viewer });
       return json({
         date, lang, topic: topic?.[lang] ?? null, open: date === today,
         ...(path === "/today" ? submitGuide(url.origin, lang, today) : dayResult(url.origin, lang, date, entries)),
@@ -338,15 +355,20 @@ async function api(
 
   const ip = clientIp(req);
   if (!(await verifyTurnstile(env, input.turnstile, ip, fetcher))) return fail(lang, "turnstile");
-  const ipHash = await hashIp(ip, today, secret(env.IP_SALT));
 
   if (reactTo) {
     const { kind } = input;
     if (!isReaction(kind)) return fail(lang, "bad_request");
-    const r = await db.toggleReaction(env.DB, { entryId: reactTo, kind, voterHash: ipHash, now });
+    // One visitor, one toggle: the participant cookie (created here on first action) decides whose reaction it is,
+    // so two people behind one address do not cancel each other.
+    const pid = readPid(req) ?? crypto.randomUUID();
+    const voter = await sha256(`pid:${pid}`);
+    const r = await db.toggleReaction(env.DB, { entryId: reactTo, kind, voter, now });
     if (!r.ok) return fail(lang, r.error);
-    return json({ id: reactTo, kind, active: r.active, count: r.count });
+    return json({ id: reactTo, kind, active: r.active, count: r.count }, 200, participantCookie(pid, url));
   }
+
+  const ipHash = await hashIp(ip, today, secret(env.IP_SALT));
 
   if (path === "/topic-tips") {
     if (!isLang(input.lang)) return fail(lang, "bad_request");
@@ -402,11 +424,7 @@ async function api(
   // Everything below needs a participant cookie; create it on first action, not on page view.
   const pid = readPid(req) ?? crypto.randomUUID();
   const participant = await sha256(`pid:${pid}`);
-  const cookie = {
-    "set-cookie":
-      `${COOKIE}=${pid}; Path=${BASE}; Max-Age=31536000; HttpOnly; SameSite=Lax` +
-      (url.protocol === "https:" ? "; Secure" : ""),
-  };
+  const cookie = participantCookie(pid, url);
 
   if (path === "/invite") {
     const r = await db.createInvite(env.DB, secret(env.TOKEN_SECRET), { lang, participant, ipHash, now });

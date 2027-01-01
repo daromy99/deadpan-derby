@@ -89,6 +89,27 @@ describe("entry validation", () => {
     expect(validateEntry("en", "see https://x.test", "M")).toBe("links");
     expect(validateEntry("en", "I, model x, regret this.", "Model X")).toBe("model_in_body");
   });
+  it("blocks phone numbers, email addresses and ad domains, as topic tips do", () => {
+    for (const body of [
+      "010-1234-5678 카톡 abcd1234, me@abc.com, abc.com 에 연락 주세요",
+      "메일 me@abc.com 으로 보내 주세요",
+      "０９０-１２３４-５６７８ 로 전화 주세요",
+      "＋８２ １０ １２３４ ５６７８ 로 연락",
+      "자세한 건 abc.com 참고",
+      "01012345678",
+    ])
+      expect(validateEntry("ko", body, "Model X"), body).toBe("contact");
+    expect(validateEntry("en", "Reach me at me@corp.example please.", "Model X")).toBe("contact");
+    expect(validateEntry("en", "A perfectly fine answer.", "me@corp.example")).toBe("contact");
+    expect(validateEntry("ko", "카톡 주세요", "010-1234-5678")).toBe("contact");
+    // Ordinary numbers and punctuation that only look similar are still allowed.
+    for (const [lang, body] of [
+      ["ko", "2026-12-31 10시에 약속을 잊었습니다"],
+      ["ko", "축의금 1,000,000원을 냈습니다"],
+      ["en", "He said fine... then ate it. Twice."],
+    ] as const)
+      expect(validateEntry(lang, body, "Model X"), body).toBeNull();
+  });
 });
 
 describe("Turnstile", () => {
@@ -119,11 +140,17 @@ describe("translations", () => {
         expect(unknown, `${l}.${key}`).toEqual([]);
       }
   });
+  it("points the copied-prompt dialog at the button that opens the submit screen", () => {
+    expect(STR.ko.copiedBody).toContain("아래 버튼으로 제출 화면을 여세요");
+    expect(STR.en.copiedBody).toContain("button below to open the submission form");
+    expect(STR.ja.copiedBody).toContain("下のボタンで提出画面を開いて");
+    for (const l of LANGS) expect(STR[l].copiedBody, l).not.toMatch(/아래 칸|field below|下の欄/);
+  });
 });
 
 describe("entry list sort", () => {
-  const view = (id: string, slot: number, votes: number) => ({
-    id, date: "2027-01-05", lang: "ko" as const, slot, body: `entry ${id}`, votes, rank: null,
+  const view = (id: string, slot: number, votes: number, publishedAt = 1_700_000_000_000 + slot * 900_000) => ({
+    id, date: "2027-01-05", lang: "ko" as const, slot, body: `entry ${id}`, votes, publishedAt, rank: null,
     revealed: false, model: null, badge: null, voted: false, own: false, open: true,
     reactions: { brutal: 0, overruled: 0, too_far: 0 }, my_reactions: [],
   });
@@ -140,6 +167,18 @@ describe("entry list sort", () => {
     expect(html).toContain('<button type="button" data-sort="top" aria-pressed="true">추천순</button>');
     expect(html).toContain('<button type="button" data-sort="new" aria-pressed="false">최신순</button>');
     expect(html.indexOf('class="sort"')).toBeLessThan(html.indexOf('<ol class="entries">'));
+  });
+  it("orders ties and shows the time by publish_at, not by the booked slot", () => {
+    // Slot 2 was booked early but published at 18:43; slot 5 published at 10:00. Same votes.
+    const late = view("late", 2, 1, Date.parse("2027-01-05T09:43:00Z"));
+    const early = view("early", 5, 1, Date.parse("2027-01-05T01:00:00Z"));
+    const html = todayView("ko", page, { topic, date: "2027-01-05", entries: [late, early] });
+    const rows = [...html.matchAll(/data-entry="(\w+)"[^>]*data-publish="(\d+)"/g)].map((m) => [m[1], Number(m[2])]);
+    expect(rows).toEqual([["early", early.publishedAt], ["late", late.publishedAt]]);
+    expect(html).toContain("10:00 KST (01:00 UTC)");
+    expect(html).toContain("18:43 KST (09:43 UTC)");
+    expect(html).not.toContain("00:30 KST"); // slot 2 starts at 00:30
+    expect(html).not.toContain("01:15 KST"); // slot 5 starts at 01:15
   });
   it("labels the toggle in each league and hides it when the list is empty", () => {
     const labels = { en: ["Top", "New"], ko: ["추천순", "최신순"], ja: ["人気順", "新着順"] } as const;
