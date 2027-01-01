@@ -75,6 +75,57 @@ describe("past topics archive", () => {
   });
 });
 
+describe("daily page on a day without votes", () => {
+  it("keeps the no-ranking note and still shows every published entry of the day", async () => {
+    await schedule(PAST, 2);
+    const first = await addEntry({ lang: "ko", date: PAST, slot: 0, body: "표가 없는 첫 베댓" });
+    const second = await addEntry({ lang: "ko", date: PAST, slot: 1, body: "표가 없는 둘째 베댓" });
+    const hidden = await addEntry({ lang: "ko", date: PAST, slot: 2, body: "신고로 내려간 베댓" });
+    await env.DB.prepare("UPDATE derby_entries SET hidden_at = 1 WHERE id = ?").bind(hidden).run();
+    await addEntry({ lang: "en", date: PAST, slot: 3, body: "Entry from another league" });
+
+    const { status, text } = await new Client().page(`/daily?lang=ko&date=${PAST}`);
+    expect(status).toBe(200);
+
+    // No votes means no ranking table, but the note stays at the top.
+    expect(text).not.toContain('<table class="ranking">');
+    expect(text).toContain("이날 이 리그에는 기록된 표가 없습니다");
+
+    // Public, unhidden entries of this league are all listed as cards below the note.
+    expect(text).toContain(`data-entry="${first}"`);
+    expect(text).toContain(`data-entry="${second}"`);
+    expect(text).toContain("표가 없는 첫 베댓");
+    expect(text).toContain("표가 없는 둘째 베댓");
+    expect(text).toContain("0표");
+    expect(text).toContain(`href="/play/derby/c/${first}"`);
+
+    // Hidden entries and other leagues stay out.
+    expect(text).not.toContain("신고로 내려간 베댓");
+    expect(text).not.toContain("Entry from another league");
+    expect(text).not.toContain(`data-entry="${hidden}"`);
+
+    // An entry that has not reached its publish time is not shown on today's page either.
+    const published = await addEntry({ lang: "ko", date: DAY, slot: 0, body: "오늘 아직 표가 없는 베댓" });
+    await addEntry({ lang: "ko", date: DAY, slot: 60, body: "아직 공개 전인 베댓" }); // 15:00, after noon
+    const today = await new Client().page("/daily?lang=ko");
+    expect(today.text).toContain(`data-entry="${published}"`);
+    expect(today.text).toContain("오늘 아직 표가 없는 베댓");
+    expect(today.text).not.toContain("아직 공개 전인 베댓");
+  });
+
+  it("keeps the ranking table and lists the zero-vote entries below it", async () => {
+    const voted = await addEntry({ lang: "ko", date: PAST, slot: 0, votes: 3, body: "표를 받은 베댓" });
+    const zero = await addEntry({ lang: "ko", date: PAST, slot: 1, body: "표가 없는 베댓" });
+    const { status, text } = await new Client().page(`/daily?lang=ko&date=${PAST}`);
+    expect(status).toBe(200);
+    expect(text).toContain('<table class="ranking">');
+    expect(text).toContain(`data-entry="${zero}"`);
+    expect(text).toContain("표가 없는 베댓");
+    // The ranked entry is in the table, not repeated as a card.
+    expect(text).not.toContain(`data-entry="${voted}"`);
+  });
+});
+
 describe("day navigation", () => {
   it("puts yesterday, the archive and a disabled tomorrow on the front page", async () => {
     const c = new Client();

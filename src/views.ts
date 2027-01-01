@@ -234,6 +234,19 @@ export function daily(
 <td class="num">${e.votes}</td></tr>`,
     )
     .join("\n");
+  // A day can hold published entries and still have no votes. The ranking stays empty,
+  // but every entry of the day is shown below as a card (all of them when nothing is ranked).
+  const unranked = o.entries.filter((e) => e.rank === null);
+  const cards = (rows ? unranked : o.entries)
+    .map(
+      (e) => `<li class="entry" data-entry="${e.id}" data-slot="${e.slot}" data-votes="${e.votes}">
+  <p class="entry-meta"><span class="contestant">${esc(t(lang, "contestant", { n: pad(e.slot) }))}</span> <span class="time">${esc(slotLabel(e.date, e.slot))}</span></p>
+  <blockquote>${esc(e.body)}</blockquote>
+  <p class="attribution" data-attribution>${attribution(lang, e)}</p>
+  <div class="actions"><span class="votes" data-votes>${esc(votesText(lang, e.votes))}</span></div><a class="quiet" href="${BASE}/c/${e.id}">${esc(s.permalink)}</a>
+</li>`,
+    )
+    .join("\n");
   const nav = (date: string, label: string) =>
     `<a href="${BASE}/daily?lang=${lang}&amp;date=${date}">${esc(label)}</a>`;
   const next =
@@ -252,6 +265,7 @@ ${
 <p class="footnote">${esc(s.unranked)}</p>`
     : `<p class="empty">${esc(s.noRanking)}</p>`
 }
+${cards ? `<section class="record">\n<h2>${esc(s.entries)}</h2>\n<ol class="entries">\n${cards}\n</ol>\n</section>` : ""}
 <nav class="pager">${nav(addDays(o.date, -1), s.prevDay)}${next}</nav>`;
   return shell({
     lang, nav: "daily", title: `${s.dailyTitle} ${o.date} | ${s.title}`, body, page, tabQuery: `&amp;date=${o.date}`,
