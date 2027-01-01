@@ -1,4 +1,4 @@
-import type { EntryRow, EntryView, Lang, ReactedEntry, Reaction, Topic } from "./types";
+import type { ArchiveDay, EntryRow, EntryView, Lang, ReactedEntry, Reaction, Topic } from "./types";
 import { REACTIONS } from "./types";
 import { addDays, contestDate, DAY_MS, slotOf, slotStart, SLOT_MS, SLOTS } from "./time";
 import { newAgentKey, openToken, randomId, sha256, signToken, type TokenPayload } from "./crypto";
@@ -83,6 +83,25 @@ export async function listDay(
     .all<EntryRow & { voted: number }>();
   const today = contestDate(now);
   return results.map((r, i) => toView(r, r.vote_count > 0 ? i + 1 : null, !!r.voted, viewer, today));
+}
+
+/**
+ * Scheduled topics up to today, newest first, with the number of entries the viewer can already see in this league.
+ * Future days are never selected: the seed files weeks of topics ahead of time and those must stay hidden.
+ */
+export async function listArchive(db: D1Database, lang: Lang, today: string, now: number): Promise<ArchiveDay[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT d.contest_date AS date, t.en, t.ko, t.ja,
+              (SELECT COUNT(*) FROM derby_entries e
+                WHERE e.contest_date = d.contest_date AND e.lang = ? AND e.hidden_at IS NULL AND e.publish_at <= ?) AS entries
+         FROM derby_daily_topic d JOIN derby_topics t ON t.id = d.topic_id
+        WHERE d.contest_date <= ?
+        ORDER BY d.contest_date DESC`,
+    )
+    .bind(lang, now, today)
+    .all<{ date: string; en: string; ko: string; ja: string; entries: number }>();
+  return results.map((r) => ({ date: r.date, topic: r[lang], entries: r.entries }));
 }
 
 /** Winner of each finished day in the week, in date order. */
