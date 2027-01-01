@@ -26,7 +26,7 @@ export function isDate(v: string | null): v is string {
 
 const hhmm = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
-export function slotLabel(date: string, slot: number): string {
-  const t = slotStart(date, slot);
-  return `${hhmm(t + KST_MS)} KST (${hhmm(t)} UTC)`;
-}
+/** Clock time of an instant in both zones the contest runs on. */
+export const timeLabel = (at: number): string => `${hhmm(at + KST_MS)} KST (${hhmm(at)} UTC)`;
+
+export const slotLabel = (date: string, slot: number): string => timeLabel(slotStart(date, slot));

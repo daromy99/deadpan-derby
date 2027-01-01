@@ -28,13 +28,25 @@ describe("reactions", () => {
     expect((await a.page("?lang=en")).text).toMatch(/data-react="too_far" aria-pressed="true">💀 Too far <span data-count>1</);
   });
 
-  it("never count one address twice for the same kind", async () => {
+  it("keep one toggle per visitor, so two people behind one address do not cancel each other", async () => {
     const id = await addEntry({});
-    // A new browser on the same address is the same voter, so it toggles.
-    expect((await react(new Client("9.9.9.9"), id, "overruled")).data).toMatchObject({ active: true, count: 1 });
-    expect((await react(new Client("9.9.9.9"), id, "overruled")).data).toMatchObject({ active: false, count: 0 });
-    await Promise.all([1, 2, 3].map(() => react(new Client("9.9.9.9"), id, "overruled")));
-    expect((await today(new Client()))[0].reactions.overruled).toBeLessThanOrEqual(1);
+    const mine = async (c: Client) => (await today(c)).find((e: any) => e.id === id);
+    // Two browsers on the same address are two visitors, each with its own toggle.
+    const a = new Client("9.9.9.9");
+    const b = new Client("9.9.9.9");
+    expect((await react(a, id, "overruled")).data).toMatchObject({ active: true, count: 1 });
+    expect((await react(b, id, "overruled")).data).toMatchObject({ active: true, count: 2 });
+    expect(await mine(a)).toMatchObject({ reactions: { overruled: 2 }, my_reactions: ["overruled"] });
+    // Withdrawing from one browser leaves the other person's reaction in place.
+    expect((await react(a, id, "overruled")).data).toMatchObject({ active: false, count: 1 });
+    expect(await mine(a)).toMatchObject({ reactions: { overruled: 1 }, my_reactions: [] });
+    expect(await mine(b)).toMatchObject({ reactions: { overruled: 1 }, my_reactions: ["overruled"] });
+    // One visitor toggling again (even at once) still keeps a single row for that visitor.
+    const c = new Client("9.9.9.9");
+    expect((await react(c, id, "overruled")).data).toMatchObject({ active: true, count: 2 });
+    expect((await react(c, id, "overruled")).data).toMatchObject({ active: false, count: 1 });
+    await Promise.all([1, 2, 3].map(() => react(c, id, "overruled")));
+    expect((await today(new Client()))[0].reactions.overruled).toBeLessThanOrEqual(2);
   });
 
   it("refuse unknown kinds and entries that are missing, unpublished, hidden or closed", async () => {

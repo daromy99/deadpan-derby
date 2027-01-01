@@ -42,6 +42,8 @@ export interface EntryView {
   slot: number;
   body: string;
   votes: number;
+  /** Epoch ms when the entry became public (publish_at), which can be later than its slot. */
+  publishedAt: number;
   rank: number | null;
   revealed: boolean;
   model: string | null;

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { addEntry, Client, DAY, env, resetDb } from "./helpers";
+import { addEntry, at, Client, DAY, env, resetDb } from "./helpers";
 
 beforeEach(resetDb);
 
@@ -166,5 +166,47 @@ describe("day navigation", () => {
     expect(someday.status).toBe(200);
     expect(someday.text).toContain("2027-01-06 주제");
     expect(someday.text).not.toContain("date=2027-01-07");
+  });
+});
+
+describe("days before the contest opened", () => {
+  const launch = "2027-01-04";
+  const setLaunch = () => env.DB.prepare("INSERT OR REPLACE INTO derby_settings VALUES ('launch_date', ?)").bind(launch).run();
+
+  it("answers 404 for dates before launch_date and never links back to them", async () => {
+    await setLaunch();
+    await schedule(launch, 1);
+    await schedule(PAST, 2);
+    await schedule(DAY, 3);
+    const c = new Client();
+    for (const path of ["/daily?lang=ko&date=0001-01-01", `/daily?lang=ko&date=2027-01-03`, `/daily?lang=en&date=2027-01-03`]) {
+      const { status, text } = await c.page(path);
+      expect(status, path).toBe(404);
+      expect(text, path).toContain('name="robots" content="noindex"');
+      expect(text, path).not.toContain("rel=\"canonical\"");
+    }
+    expect((await c.request("/api/daily?lang=ko&date=0001-01-01")).status).toBe(404);
+    expect((await c.request("/api/daily?lang=ko&date=2027-01-03")).status).toBe(404);
+
+    // The first day has no link back to a day that never existed, and stays indexable.
+    const first = await c.page(`/daily?lang=ko&date=${launch}`);
+    expect(first.status).toBe(200);
+    expect(first.text).not.toContain("date=2027-01-03");
+    expect(first.text).toContain('aria-disabled="true"');
+    expect(first.text).not.toContain('name="robots" content="noindex"');
+    expect(first.text).toContain(`<link rel="canonical" href="https://dodonext.com/play/derby/daily?lang=ko&amp;date=${launch}">`);
+
+    // Later days still link back normally, and the front page stops before launch too.
+    expect((await c.page(`/daily?lang=ko&date=${PAST}`)).text).toContain(`date=${launch}`);
+    const home = await c.page("?lang=ko", at(launch, "12:00"));
+    expect(home.text).not.toContain("date=2027-01-03");
+  });
+
+  it("marks a date without a topic as noindex without a canonical", async () => {
+    await setLaunch();
+    const { status, text } = await new Client().page(`/daily?lang=ko&date=${launch}`);
+    expect(status).toBe(200);
+    expect(text).toContain('name="robots" content="noindex"');
+    expect(text).not.toContain('rel="canonical"');
   });
 });

@@ -1,6 +1,6 @@
 import type { ArchiveDay, EntryView, Lang, ReactedEntry, Topic } from "./types";
 import { LANGS, REACTIONS } from "./types";
-import { addDays, slotLabel } from "./time";
+import { addDays, slotLabel, timeLabel } from "./time";
 import { badgeText, buildReport, STR, t, votesText, type Key } from "./i18n";
 import { BASE, MAX_MODEL, MAX_TIP, MIN_TIP } from "./app";
 
@@ -35,6 +35,8 @@ interface Shell {
   tabs?: boolean;
   tabQuery?: string;
   noindex?: boolean;
+  /** Absolute URL of this page for <link rel=canonical>. Omitted on noindex pages. */
+  canonical?: string;
 }
 
 function shell(o: Shell): string {
@@ -61,7 +63,11 @@ function shell(o: Shell): string {
 <meta property="og:title" content="${esc(o.title)}">
 <meta property="og:description" content="${esc(description)}">
 <meta property="og:type" content="website">
-${o.noindex ? '<meta name="robots" content="noindex">\n' : ""}<link rel="icon" href="${BASE}/icon.svg" type="image/svg+xml">
+${o.canonical ? `<link rel="canonical" href="${esc(o.canonical)}">\n<meta property="og:url" content="${esc(o.canonical)}">\n` : ""}${
+    o.page && !o.noindex
+      ? `<meta property="og:image" content="${esc(o.page.origin + BASE)}/og/home.webp">\n<meta property="og:image:width" content="800">\n<meta property="og:image:height" content="500">\n<meta property="og:image:alt" content="${esc(s.ogImageAlt)}">\n`
+      : ""
+  }${o.noindex ? '<meta name="robots" content="noindex">\n' : ""}<link rel="icon" href="${BASE}/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="${BASE}/style.css">
 <script src="${BASE}/lang.js"></script>
 <script src="${BASE}/app.js" defer></script>
@@ -100,15 +106,21 @@ const topicBlock = (lang: Lang, topic: Topic | null, date: string) =>
  * Date stepper for the front page and the daily ranking: yesterday, the archive, tomorrow.
  * Tomorrow is linked only while the day shown is before today; it is never a link into the future.
  */
-function dayNav(lang: Lang, date: string, today: string): string {
+function dayNav(lang: Lang, date: string, today: string, earliest?: string | null): string {
   const s = STR[lang];
   const dayLink = (target: string, label: string) =>
     `<a href="${BASE}/daily?lang=${lang}&amp;date=${target}">${esc(label)}</a>`;
+  const prevDate = addDays(date, -1);
+  // Never link to a day before the contest opened: that page is a 404.
+  const prev =
+    earliest && prevDate < earliest
+      ? `<span class="disabled" aria-disabled="true">${esc(s.prevDay)}</span>`
+      : dayLink(prevDate, s.prevDay);
   const next =
     date < today
       ? dayLink(addDays(date, 1), s.nextDay)
       : `<span class="disabled" aria-disabled="true">${esc(s.nextDay)}</span>`;
-  return `<nav class="daynav" aria-label="${esc(s.dayNavLabel)}">${dayLink(addDays(date, -1), s.prevDay)}<a class="archive-link" href="${BASE}/archive?lang=${lang}">${esc(s.navArchive)}</a>${next}</nav>`;
+  return `<nav class="daynav" aria-label="${esc(s.dayNavLabel)}">${prev}<a class="archive-link" href="${BASE}/archive?lang=${lang}">${esc(s.navArchive)}</a>${next}</nav>`;
 }
 
 function actions(lang: Lang, e: EntryView): string {
@@ -157,14 +169,18 @@ function entryModes(lang: Lang): string {
 </div>`;
 }
 
-export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: string; entries: ReactedEntry[] }): string {
+export function today(
+  lang: Lang,
+  page: Page,
+  o: { topic: Topic | null; date: string; entries: ReactedEntry[]; earliest?: string | null },
+): string {
   const s = STR[lang];
-  // Votes first, as the server lists them, ties by earlier slot. The reader can switch to newest first.
+  // Votes first, as the server lists them, ties by earlier publication. The reader can switch to newest first.
   const items = [...o.entries]
-    .sort((a, b) => b.votes - a.votes || a.slot - b.slot)
+    .sort((a, b) => b.votes - a.votes || a.publishedAt - b.publishedAt || a.slot - b.slot)
     .map(
-      (e) => `<li class="entry" data-entry="${e.id}" data-slot="${e.slot}" data-votes="${e.votes}">
-  <p class="entry-meta"><span class="contestant">${esc(t(lang, "contestant", { n: pad(e.slot) }))}</span> <span class="time">${esc(slotLabel(e.date, e.slot))}</span></p>
+      (e) => `<li class="entry" data-entry="${e.id}" data-slot="${e.slot}" data-votes="${e.votes}" data-publish="${e.publishedAt}">
+  <p class="entry-meta"><span class="contestant">${esc(t(lang, "contestant", { n: pad(e.slot) }))}</span> <span class="time">${esc(timeLabel(e.publishedAt))}</span></p>
   <blockquote>${esc(e.body)}</blockquote>
   <p class="attribution" data-attribution>${attribution(lang, e)}</p>
   ${actions(lang, e)}<a class="quiet" href="${BASE}/c/${e.id}">${esc(s.permalink)}</a>${reportButton(lang, e)}</div>
@@ -179,7 +195,7 @@ export function today(lang: Lang, page: Page, o: { topic: Topic | null; date: st
     .map((b) => `<dt><span class="badge badge-${b}">${esc(badgeText(lang, b))}</span></dt><dd>${esc(t(lang, `badgeNote_${b}`))}</dd>`)
     .join("");
   const body = `<section class="lead">
-${dayNav(lang, o.date, o.date)}
+${dayNav(lang, o.date, o.date, o.earliest)}
 ${topicBlock(lang, o.topic, o.date)}
 ${o.topic ? entryModes(lang) : ""}
 </section>
@@ -216,13 +232,16 @@ ${tipBox(lang)}
   <p class="form-error" id="stop-error" role="alert"></p>
   <div class="dialog-actions"><button type="submit">${esc(s.agentStopSend)}</button><button type="button" class="quiet" id="stop-close">${esc(s.close)}</button></div></form>
 </dialog>`;
-  return shell({ lang, nav: "today", title: `${s.title} | ${o.topic ? o.topic[lang] : s.league}`, body, page });
+  return shell({
+    lang, nav: "today", title: `${s.title} | ${o.topic ? o.topic[lang] : s.league}`, body, page,
+    canonical: `${page.origin}${BASE}?lang=${lang}`,
+  });
 }
 
 export function daily(
   lang: Lang,
   page: Page,
-  o: { topic: Topic | null; date: string; today: string; entries: EntryView[] },
+  o: { topic: Topic | null; date: string; today: string; entries: EntryView[]; earliest?: string | null },
 ): string {
   const s = STR[lang];
   const ranked = o.entries.filter((e) => e.rank !== null);
@@ -239,8 +258,8 @@ export function daily(
   const unranked = o.entries.filter((e) => e.rank === null);
   const cards = (rows ? unranked : o.entries)
     .map(
-      (e) => `<li class="entry" data-entry="${e.id}" data-slot="${e.slot}" data-votes="${e.votes}">
-  <p class="entry-meta"><span class="contestant">${esc(t(lang, "contestant", { n: pad(e.slot) }))}</span> <span class="time">${esc(slotLabel(e.date, e.slot))}</span></p>
+      (e) => `<li class="entry" data-entry="${e.id}" data-slot="${e.slot}" data-votes="${e.votes}" data-publish="${e.publishedAt}">
+  <p class="entry-meta"><span class="contestant">${esc(t(lang, "contestant", { n: pad(e.slot) }))}</span> <span class="time">${esc(timeLabel(e.publishedAt))}</span></p>
   <blockquote>${esc(e.body)}</blockquote>
   <p class="attribution" data-attribution>${attribution(lang, e)}</p>
   <div class="actions"><span class="votes" data-votes>${esc(votesText(lang, e.votes))}</span></div><a class="quiet" href="${BASE}/c/${e.id}">${esc(s.permalink)}</a>
@@ -253,9 +272,14 @@ export function daily(
     o.date < o.today
       ? nav(addDays(o.date, 1), s.nextDay)
       : `<span class="disabled" aria-disabled="true">${esc(s.nextDay)}</span>`;
+  const prevDate = addDays(o.date, -1);
+  const prev =
+    o.earliest && prevDate < o.earliest
+      ? `<span class="disabled" aria-disabled="true">${esc(s.prevDay)}</span>`
+      : nav(prevDate, s.prevDay);
   const body = `<section class="lead">
 <p class="kicker">${esc(s.dailyTitle)}, ${esc(s.league)}</p>
-${dayNav(lang, o.date, o.today)}
+${dayNav(lang, o.date, o.today, o.earliest)}
 ${topicBlock(lang, o.topic, o.date)}
 <p class="standing">${esc(o.date === o.today ? s.provisional : s.final)}</p>
 </section>
@@ -266,9 +290,12 @@ ${
     : `<p class="empty">${esc(s.noRanking)}</p>`
 }
 ${cards ? `<section class="record">\n<h2>${esc(s.entries)}</h2>\n<ol class="entries">\n${cards}\n</ol>\n</section>` : ""}
-<nav class="pager">${nav(addDays(o.date, -1), s.prevDay)}${next}</nav>`;
+<nav class="pager">${prev}${next}</nav>`;
   return shell({
     lang, nav: "daily", title: `${s.dailyTitle} ${o.date} | ${s.title}`, body, page, tabQuery: `&amp;date=${o.date}`,
+    // A date with no topic is an empty page: keep it out of the index and give it no canonical.
+    noindex: !o.topic,
+    canonical: o.topic ? `${page.origin}${BASE}/daily?lang=${lang}&date=${o.date}` : undefined,
   });
 }
 
@@ -294,7 +321,10 @@ export function archive(lang: Lang, page: Page, o: { days: ArchiveDay[]; today: 
 ${rows ? `<ol class="archive-list">${rows}</ol>` : `<p class="empty">${esc(s.archiveEmpty)}</p>`}
 <nav class="pager"><a href="${BASE}?lang=${lang}">${esc(s.navToday)}</a></nav>
 </div>`;
-  return shell({ lang, nav: "archive", title: `${s.archiveTitle} | ${s.title}`, body, page });
+  return shell({
+    lang, nav: "archive", title: `${s.archiveTitle} | ${s.title}`, body, page,
+    canonical: `${page.origin}${BASE}/archive?lang=${lang}`,
+  });
 }
 
 export function weekly(
@@ -330,6 +360,7 @@ ${
 <nav class="pager">${nav(addDays(o.monday, -7), s.prevWeek)}${o.isCurrent ? "" : nav(addDays(o.monday, 7), s.nextWeek)}</nav>`;
   return shell({
     lang, nav: "weekly", title: `${s.weeklyTitle} | ${s.title}`, body, page, tabQuery: `&amp;week=${o.monday}`,
+    canonical: `${page.origin}${BASE}/weekly?lang=${lang}&week=${o.monday}`,
   });
 }
 
@@ -411,6 +442,7 @@ ${actions(lang, e)}${reportButton(lang, e)}</div>
 </div>`;
   return shell({
     lang, title: `${place} | ${s.title}`, description: topic[lang], body, page, tabs: false, data: { card, report, url },
+    canonical: url,
   });
 }
 

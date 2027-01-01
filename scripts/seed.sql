@@ -4,6 +4,10 @@
 -- Day 1 is the KST date on which this file is first run. Running it again changes nothing.
 -- To launch on another date, set it first:
 --   INSERT INTO derby_settings (key, value) VALUES ('launch_date', '2027-01-04');
+--
+-- RISK NOTE (2027-01-01 audit): the topic bank holds only 14 topics. After day 14 the contest
+-- falls back to the least recently used topic, so without more topics in production day 15
+-- (launch_date + 14 days; 2027-01-14 when launched on 2026-12-31) repeats topic 1.
 
 INSERT OR IGNORE INTO derby_settings (key, value) VALUES ('launch_date', date('now', '+9 hours'));
 
